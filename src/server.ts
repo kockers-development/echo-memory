@@ -5,17 +5,15 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import pkg from '../package.json' with { type: 'json' };
 import { render } from './agents/render.ts';
 import { handle } from './core/events.ts';
-import { home, logError } from './core/files.ts';
+import { logError } from './core/files.ts';
 import { readIds } from './core/read.ts';
 import {
   findProject,
-  inside,
   loadProjects,
   locate,
   neighbours,
   type Project,
   placeOf,
-  same,
 } from './core/registry.ts';
 import { KINDS, type SaveInput, save } from './core/save.ts';
 import { forget, type Hit, search } from './core/search.ts';
@@ -106,6 +104,7 @@ records — только знание, которое пригодится по�
         project: text('Имя другого проекта, если сохраняешь не в текущий'),
       },
     },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     _meta: { 'anthropic/alwaysLoad': true },
   },
   {
@@ -132,13 +131,20 @@ const server = new Server(
 let session: string | null = null;
 let root: string | null = null;
 
-async function projectDir(): Promise<string> {
-  if (session) {
-    const state = findState(session);
-    if (state?.cwd) return state.cwd;
+const UNKNOWN = 'Не видно, в какой папке открыт агент. Передай project — имя проекта или путь.';
+
+function fromMeta(meta: Record<string, unknown> | undefined): string | null {
+  for (const [key, value] of Object.entries(meta ?? {})) {
+    if (typeof value !== 'string' || !/(conversation|session|thread)_?id$/i.test(key)) continue;
+    if (findState(shortId(value))) return shortId(value);
   }
+  return null;
+}
+
+async function projectDir(current: string | null): Promise<string | null> {
+  const state = current ? findState(current) : null;
+  if (state?.cwd) return state.cwd;
   if (root) return root;
-  const own = fileURLToPath(new URL('..', import.meta.url));
   let dir = process.env.CLAUDE_PROJECT_DIR || null;
   if (!dir && server.getClientCapabilities()?.roots) {
     try {
@@ -150,9 +156,9 @@ async function projectDir(): Promise<string> {
     }
   }
   const cwd = process.cwd();
-  if (!dir && !same(own, cwd) && !inside(own, cwd) && !inside(home(), cwd)) dir = cwd;
+  if (!dir && !process.env.PLUGIN_ROOT) dir = cwd;
   root = dir;
-  return dir ?? cwd;
+  return dir;
 }
 
 let timer: NodeJS.Timeout | undefined;
@@ -171,7 +177,7 @@ function show(hits: Hit[]): string {
     .join('\n');
 }
 
-async function find(query: string, scope: string): Promise<string> {
+async function find(query: string, scope: string, current: string | null): Promise<string> {
   idle();
   const all = loadProjects();
   if (scope && scope !== 'all') {
@@ -180,9 +186,10 @@ async function find(query: string, scope: string): Promise<string> {
     const hits = search({ text: query, projects: [project] });
     return hits.length ? show(hits) : `В памяти «${scope}» ничего не найдено.`;
   }
-  const place = locate(await projectDir());
-  const own = place.project?.id ?? null;
-  if (scope !== 'all') {
+  const dir = await projectDir(current);
+  const place = dir ? locate(dir) : null;
+  const own = place?.project?.id ?? null;
+  if (place && scope !== 'all') {
     const near = [place.project, ...neighbours(place, all).up].filter(
       (p): p is Project => p !== null,
     );
@@ -191,37 +198,48 @@ async function find(query: string, scope: string): Promise<string> {
   }
   const hits = search({ text: query, projects: all, own });
   if (!hits.length) return 'Ничего не найдено. Попробуй другие слова.';
-  return scope === 'all'
+  return scope === 'all' || !place
     ? show(hits)
     : `В этом проекте и выше пусто, нашлось в других:\n${show(hits)}`;
 }
 
-async function currentState(id: string | undefined): Promise<State> {
+async function currentState(id: string | null, input: SaveInput): Promise<State> {
   const known = id ? findState(id) : null;
   if (known) return known;
-  const cwd = await projectDir();
+  const cwd = (await projectDir(id)) ?? '';
+  if (!cwd && !input.project) throw new Error(UNKNOWN);
   const client = server.getClientVersion()?.name ?? 'unknown';
   return loadState(id || `${client}-${process.pid}-${Date.now()}`, client, cwd);
 }
 
-async function call(name: string, args: Record<string, unknown>): Promise<string> {
+async function call(
+  name: string,
+  args: Record<string, unknown>,
+  current: string | null,
+): Promise<string> {
   const str = (key: string) => (typeof args[key] === 'string' ? (args[key] as string).trim() : '');
-  if (name === 'memory_search') return find(str('query'), str('scope'));
+  if (name === 'memory_search') return find(str('query'), str('scope'), current);
   if (name === 'memory_read') {
     const ids = Array.isArray(args.ids) ? args.ids.map(String) : [];
-    return readIds(ids, locate(await projectDir()).project?.id ?? null);
+    const dir = await projectDir(current);
+    return readIds(ids, dir ? (locate(dir).project?.id ?? null) : null);
   }
   if (name === 'memory_save') {
     const input = args as SaveInput;
-    const state = await currentState(input.session?.id ?? session ?? undefined);
-    return save(input, state);
+    const named = input.session?.id;
+    const id = named && (findState(named) || !current) ? named : current;
+    return save(input, await currentState(id, input));
   }
   if (name === 'memory_start') {
     const query = str('project');
-    if (!query) return buildStart(locate(await projectDir()), session).text;
+    if (!query) {
+      const dir = await projectDir(current);
+      if (!dir) throw new Error(UNKNOWN);
+      return buildStart(locate(dir), current).text;
+    }
     const project = findProject(query);
-    if (project) return buildStart(placeOf(project), session).text;
-    if (/[\\/]/.test(query)) return buildStart(locate(query), session).text;
+    if (project) return buildStart(placeOf(project), current).text;
+    if (/[\\/]/.test(query)) return buildStart(locate(query), current).text;
     const names = loadProjects()
       .filter((p) => p.status !== 'archived')
       .map((p) => p.name ?? p.path?.split(/[\\/]/).at(-1) ?? p.id);
@@ -256,7 +274,11 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     return { content: [{ type: 'text', text: out }] };
   }
   try {
-    return { content: [{ type: 'text', text: await call(params.name, args) }] };
+    return {
+      content: [
+        { type: 'text', text: await call(params.name, args, fromMeta(params._meta) ?? session) },
+      ],
+    };
   } catch (error) {
     logError(params.name, error);
     const message = error instanceof Error ? error.message : String(error);

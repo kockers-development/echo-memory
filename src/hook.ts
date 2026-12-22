@@ -3,7 +3,7 @@ import { render } from './agents/render.ts';
 import { startBackup } from './core/backup.ts';
 import { type HookInput, handle } from './core/events.ts';
 import { logError } from './core/files.ts';
-import { toolPath } from './core/transcript.ts';
+import { patchPaths, toolPath } from './core/transcript.ts';
 
 const EVENTS: Record<string, string> = {
   SessionStart: 'start',
@@ -72,7 +72,7 @@ function read(agent: string, raw: Json): HookInput {
     cwd: str(raw.cwd) || process.cwd(),
     prompt: str(raw.prompt),
     transcript: str(raw.transcript_path),
-    file: toolPath(tool),
+    file: toolPath(tool) || patchPaths(str(tool?.command))[0],
     summary: str(raw.compact_summary),
     subagent: Boolean(raw.agent_id),
   };

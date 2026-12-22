@@ -19,6 +19,7 @@ const BUSY = new Set(['EPERM', 'EBUSY', 'EACCES']);
 
 export const home = () => process.env.ECHO_MEMORY_HOME || join(homedir(), '.echo-memory');
 export const stateDir = () => join(home(), '.state');
+export const cliCommand = () => `node "${join(home(), '.app', 'dist', 'cli.mjs')}"`;
 
 export function sleep(ms: number) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);

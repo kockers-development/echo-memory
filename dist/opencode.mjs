@@ -1,6 +1,1286 @@
+// src/core/backup.ts
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync as existsSync2 } from "node:fs";
+import { join as join2 } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// src/core/files.ts
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+var LOG_LIMIT = 256 * 1024;
+var LOCK_WAIT_MS = 3e3;
+var LOCK_STALE_MS = 15e3;
+var BUSY = /* @__PURE__ */ new Set(["EPERM", "EBUSY", "EACCES"]);
+var home = () => process.env.ECHO_MEMORY_HOME || join(homedir(), ".echo-memory");
+var stateDir = () => join(home(), ".state");
+var cliCommand = () => `node "${join(home(), ".app", "dist", "cli.mjs")}"`;
+function sleep(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+function readText(path) {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+function readJson(path) {
+  const text2 = readText(path);
+  if (text2 === null) return null;
+  return JSON.parse(text2.replace(/^\uFEFF/, ""));
+}
+function writeAtomic(path, text2) {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    writeFileSync(tmp, text2);
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        renameSync(tmp, path);
+        return;
+      } catch (error) {
+        if (attempt >= 5 || !BUSY.has(error.code ?? "")) throw error;
+        sleep(20 * (attempt + 1));
+      }
+    }
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
+}
+function withLock(name, run) {
+  const lock = join(stateDir(), "locks", name.replace(/[^\w-]/g, "_"));
+  mkdirSync(dirname(lock), { recursive: true });
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (; ; ) {
+    try {
+      mkdirSync(lock);
+      break;
+    } catch (error) {
+      const code = error.code ?? "";
+      if (code !== "EEXIST" && !BUSY.has(code)) throw error;
+      const stat = statSync(lock, { throwIfNoEntry: false });
+      if (stat && Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
+        rmSync(lock, { recursive: true, force: true });
+        continue;
+      }
+      if (Date.now() > deadline) throw new Error(`память занята другим процессом: ${name}`);
+      sleep(25);
+    }
+  }
+  try {
+    return run();
+  } finally {
+    try {
+      rmdirSync(lock);
+    } catch (error) {
+      logError("lock", error);
+    }
+  }
+}
+function logError(where, error) {
+  try {
+    const file4 = join(stateDir(), "errors.log");
+    mkdirSync(stateDir(), { recursive: true });
+    if (existsSync(file4) && statSync(file4).size > LOG_LIMIT) renameSync(file4, `${file4}.old`);
+    const text2 = error instanceof Error ? error.stack ?? error.message : String(error);
+    appendFileSync(file4, `${(/* @__PURE__ */ new Date()).toISOString()} ${where} ${text2}
+`);
+  } catch {
+  }
+}
+
+// src/core/scrub.ts
+var R = "[REDACTED]";
+var PATTERNS = [
+  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, R],
+  [/<private>[\s\S]*?<\/private>/gi, R],
+  [/\bsk-(?:ant-)?[A-Za-z0-9_-]{16,}/g, R],
+  [/\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}/g, R],
+  [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, R],
+  [/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, R],
+  [/\bAKIA[0-9A-Z]{16}\b/g, R],
+  [/\bAIza[0-9A-Za-z_-]{30,}/g, R],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, R],
+  [
+    /\b((?:password|passwd|secret|token|api[_-]?key)["']?\s*[:=]\s*)["']?[^\s"'`,;]{4,}["']?/gi,
+    `$1${R}`
+  ]
+];
+var NOISE = [
+  /<system-reminder>[\s\S]*?<\/system-reminder>\s*/g,
+  /<task-notification>[\s\S]*?<\/task-notification>\s*/g,
+  /<memory-context\b[^>]*>[\s\S]*?<\/memory-context>\s*/g
+];
+function scrub(text2) {
+  let out = text2;
+  for (const re of NOISE) out = out.replace(re, "");
+  for (const [re, to] of PATTERNS) out = out.replace(re, to);
+  return out;
+}
+
+// src/core/backup.ts
+var EVERY_MS = 20 * 3600 * 1e3;
+var file = () => join2(stateDir(), "backup.json");
+var backupState = () => readJson(file()) ?? {};
+function startBackup() {
+  if (!existsSync2(join2(home(), ".git"))) return;
+  if (Date.now() - (backupState().tried ?? 0) < EVERY_MS) return;
+  const cli = fileURLToPath(new URL("./cli.mjs", import.meta.url));
+  if (!existsSync2(cli)) return;
+  const node = /node(\.exe)?$/i.test(process.execPath) ? process.execPath : "node";
+  spawn(node, [cli, "backup", "--quiet"], {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true
+  }).unref();
+}
+var IGNORE = [".app/", ".state/", ".legacy/", "*.tmp", ""].join("\n");
+
+// src/core/events.ts
+import { existsSync as existsSync6, readFileSync as readFileSync5 } from "node:fs";
+import { resolve as resolve4 } from "node:path";
+
+// src/core/hints.ts
+import { statSync as statSync4 } from "node:fs";
+import { relative as relative2, resolve as resolve3 } from "node:path";
+
+// src/core/records.ts
+import { readdirSync, readFileSync as readFileSync2, statSync as statSync2 } from "node:fs";
+import { join as join3 } from "node:path";
+
+// src/core/frontmatter.ts
+var isMap = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+function scalar(raw) {
+  const trimmed = raw.trim();
+  const quoted = /^(['"])(.*)\1(?:\s+#.*)?$/.exec(trimmed);
+  if (quoted) return quoted[2] ?? "";
+  const value = trimmed.replace(/\s+#.*$/, "").trim();
+  if (/^\[.*\]$/.test(value)) {
+    return value.slice(1, -1).split(",").map((v) => scalar(v)).filter((v) => v !== "");
+  }
+  if (/^-?\d+$/.test(value)) return Number(value);
+  if (value === "null" || value === "~") return null;
+  return value;
+}
+function unfold(lines) {
+  const out = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    const block = /^(\s*)([\w-]+):\s*[>|][+-]?\s*$/.exec(line);
+    if (!block) {
+      out.push(line);
+      continue;
+    }
+    const depth = block[1]?.length ?? 0;
+    const text2 = [];
+    while (i + 1 < lines.length) {
+      const next = lines[i + 1] ?? "";
+      if (next.trim() && next.length - next.trimStart().length <= depth) break;
+      if (next.trim()) text2.push(next.trim());
+      i += 1;
+    }
+    out.push(`${block[1]}${block[2]}: "${text2.join(" ")}"`);
+  }
+  return out;
+}
+function parse(text2) {
+  const normalized = text2.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+  if (!normalized.startsWith("---\n")) return { fields: {}, body: normalized, error: null };
+  const end2 = normalized.indexOf("\n---", 3);
+  if (end2 < 0) return { fields: {}, body: normalized, error: "frontmatter is not closed" };
+  const fields = {};
+  let key2 = null;
+  let sub = null;
+  const lines = unfold(normalized.slice(4, end2).split("\n"));
+  for (const line of lines) {
+    if (!line.trim() || line.trimStart().startsWith("#")) continue;
+    const indent = line.length - line.trimStart().length;
+    const item = /^\s+-\s*(.*)$/.exec(line);
+    const pair = /^\s*([\w-]+):\s*(.*)$/.exec(line);
+    if (item && key2) {
+      const map2 = fields[key2];
+      const nested = sub !== null && indent > 2 && isMap(map2);
+      const target = nested ? map2 : fields;
+      const name = nested && sub ? sub : key2;
+      const list2 = target[name];
+      const next = Array.isArray(list2) ? list2 : [];
+      next.push(scalar(item[1] ?? ""));
+      target[name] = next;
+    } else if (pair && indent > 0 && key2) {
+      const map2 = isMap(fields[key2]) ? fields[key2] : {};
+      fields[key2] = map2;
+      sub = pair[1] ?? "";
+      map2[sub] = pair[2]?.trim() ? scalar(pair[2]) : null;
+    } else if (pair && indent === 0) {
+      key2 = pair[1] ?? "";
+      sub = null;
+      fields[key2] = pair[2]?.trim() ? scalar(pair[2]) : null;
+    }
+  }
+  const body = normalized.slice(end2 + 4).replace(/^[^\n]*\n/, "");
+  return { fields, body, error: null };
+}
+function field(fields, key2) {
+  const meta = fields.metadata;
+  if (isMap(meta) && meta[key2] !== void 0) return meta[key2];
+  return fields[key2];
+}
+function plain(value) {
+  if (value === null) return "";
+  if (typeof value === "number") return String(value);
+  const text2 = String(value).replace(/\s+/g, " ").trim();
+  const risky = /^[\s\-?:,[\]{}#&*!|>'"%@`]|: | #|:$/.test(text2) || /^(-?\d+|null|~|)$/.test(text2);
+  return risky ? `"${text2.replace(/"/g, "'")}"` : text2;
+}
+function pairs(fields, indent) {
+  const lines = [];
+  for (const [key2, value] of Object.entries(fields)) {
+    if (Array.isArray(value)) {
+      const items = value.map(plain);
+      if (items.some((i) => /[,[\]]/.test(i))) {
+        lines.push(`${indent}${key2}:`, ...items.map((i) => `${indent}  - ${i}`));
+      } else lines.push(`${indent}${key2}: [${items.join(", ")}]`);
+    } else if (isMap(value)) {
+      lines.push(`${indent}${key2}:`, ...pairs(value, `${indent}  `));
+    } else lines.push(`${indent}${key2}: ${plain(value)}`.trimEnd());
+  }
+  return lines;
+}
+function stringify(fields, body) {
+  return `---
+${pairs(fields, "").join("\n")}
+---
+
+${body.trim()}
+`;
+}
+
+// src/core/records.ts
+var OPEN = "<!-- memory:sessions -->";
+var CLOSE = "<!-- /memory:sessions -->";
+var COMPACT = "## Сводка при сжатии";
+function recordNames(dir2) {
+  try {
+    return readdirSync(dir2).filter((n) => n.endsWith(".md") && n !== "MEMORY.md").sort();
+  } catch {
+    return [];
+  }
+}
+var text = (v) => v === null || v === void 0 ? "" : String(v);
+function readRecord(dir2, file4) {
+  try {
+    const path = join3(dir2, file4);
+    const { fields, body, error } = parse(readFileSync2(path, "utf8"));
+    if (error) return null;
+    const get = (key2) => field(fields, key2);
+    const mtime = statSync2(path).mtimeMs;
+    const name = file4.replace(/\.md$/, "");
+    const files = get("files");
+    const heading = /^#+\s+(.+)$/m.exec(body)?.[1];
+    return {
+      file: file4,
+      name,
+      title: text(get("description")) || heading || text(fields.name) || name,
+      kind: text(get("kind")),
+      type: text(get("type")),
+      fact: get("status") === "fact",
+      seen: Number(get("seen")) || 1,
+      importance: Number(get("importance")) || 2,
+      files: Array.isArray(files) ? files.map(String).filter((f) => f.trim()) : [],
+      updated: text(get("updated") || get("modified")) || new Date(mtime).toISOString(),
+      mtime,
+      into: text(get("consolidated_into")) || null,
+      fields,
+      body: body.trim()
+    };
+  } catch {
+    return null;
+  }
+}
+function readRecords(dir2) {
+  return recordNames(dir2).map((file4) => readRecord(dir2, file4)).filter((r) => r !== null);
+}
+function nextStep(body) {
+  const section = /^## Дальше[^\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(body)?.[1] ?? "";
+  const line = section.split("\n").map((l) => l.replace(/^\s*[-*]\s*/, "").trim()).find((l) => l && l !== "—" && l !== "-");
+  return line ? line.slice(0, 160) : null;
+}
+function noteNames(dir2) {
+  try {
+    return readdirSync(join3(dir2, "sessions")).filter((n) => n.endsWith(".md"));
+  } catch {
+    return [];
+  }
+}
+function readNotes(dir2, limit) {
+  const recent = noteNames(dir2).map((name) => ({ name, mtime: statSync2(join3(dir2, "sessions", name)).mtimeMs })).sort((a, b) => b.mtime - a.mtime).slice(0, limit + 5);
+  const notes = [];
+  for (const { name, mtime } of recent) {
+    const { fields, body, error } = parse(readFileSync2(join3(dir2, "sessions", name), "utf8"));
+    if (error) continue;
+    const updated = text(field(fields, "updated")) || new Date(mtime).toISOString();
+    notes.push({
+      file: `sessions/${name}`,
+      date: /^\d{4}-\d{2}-\d{2}/.exec(name)?.[0] ?? updated.slice(0, 10),
+      updated,
+      title: text(field(fields, "description")) || text(field(fields, "title")) || name,
+      draft: field(fields, "capture") === "extractive",
+      next: nextStep(body)
+    });
+  }
+  return notes.sort((a, b) => b.updated.localeCompare(a.updated)).slice(0, limit);
+}
+function noteLine(note) {
+  const next = note.next ? ` — дальше: ${note.next}` : "";
+  return `- [${note.date} — ${note.title}](${note.file})${next}`;
+}
+function withSessions(index, notes) {
+  const block = [OPEN, ...notes.map(noteLine), CLOSE].join("\n");
+  const start2 = index.indexOf(OPEN);
+  const end2 = index.indexOf(CLOSE, start2);
+  if (start2 >= 0 && end2 >= 0)
+    return index.slice(0, start2) + block + index.slice(end2 + CLOSE.length);
+  const base = index.trimEnd();
+  return `${base}${base ? "\n\n" : ""}${block}
+`;
+}
+
+// src/core/registry.ts
+import { existsSync as existsSync4, readdirSync as readdirSync2 } from "node:fs";
+import { basename, dirname as dirname3, join as join5, relative, resolve as resolve2, sep } from "node:path";
+
+// src/core/git.ts
+import { spawnSync as spawnSync2 } from "node:child_process";
+import { existsSync as existsSync3, readFileSync as readFileSync3, statSync as statSync3 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { dirname as dirname2, isAbsolute, join as join4, resolve } from "node:path";
+function commonDir(gitFile, dir2) {
+  const match = /^gitdir:\s*(.+)$/m.exec(readFileSync3(gitFile, "utf8"));
+  if (!match?.[1]) return null;
+  const gitdir = resolve(dir2, match[1].trim());
+  const common = readText(join4(gitdir, "commondir"))?.trim();
+  if (!common) return gitdir;
+  return isAbsolute(common) ? common : resolve(gitdir, common);
+}
+function hasCommit(gitDir) {
+  const head = readText(join4(gitDir, "HEAD"))?.trim() ?? "";
+  const ref = /^ref:\s*(.+)$/.exec(head)?.[1];
+  if (!ref) return /^[0-9a-f]{40}/.test(head);
+  if (existsSync3(join4(gitDir, ref))) return true;
+  return readText(join4(gitDir, "packed-refs"))?.includes(` ${ref}`) ?? false;
+}
+function gitRoot(cwd) {
+  const user = homedir2().toLowerCase();
+  let dir2 = resolve(cwd);
+  for (; ; ) {
+    if (`${user}\\`.startsWith(`${dir2.toLowerCase().replace(/\\$/, "")}\\`)) return null;
+    const git = join4(dir2, ".git");
+    const stat = statSync3(git, { throwIfNoEntry: false });
+    if (stat?.isFile()) {
+      const common = commonDir(git, dir2);
+      return common && /[\\/]\.git$/.test(common) ? dirname2(common) : dir2;
+    }
+    if (stat && hasCommit(git)) return dir2;
+    const parent = dirname2(dir2);
+    if (parent === dir2) return null;
+    dir2 = parent;
+  }
+}
+function normalizeRemote(url) {
+  return url.trim().replace(/^[a-z+]+:\/\//i, "").replace(/^[^@/]+@/, "").replace(":", "/").replace(/\/+$/, "").replace(/\.git$/i, "").toLowerCase();
+}
+function remoteOf(root) {
+  const git = join4(root, ".git");
+  const stat = statSync3(git, { throwIfNoEntry: false });
+  if (!stat) return null;
+  const dir2 = stat.isFile() ? commonDir(git, root) : git;
+  const config = dir2 ? readText(join4(dir2, "config")) : null;
+  const section = /\[remote "origin"\]([^[]*)/.exec(config ?? "")?.[1];
+  const url = /^\s*url\s*=\s*(.+)$/m.exec(section ?? "")?.[1];
+  return url ? normalizeRemote(url) : null;
+}
+function firstCommit(root) {
+  const res = spawnSync2("git", ["-C", root, "rev-list", "--max-parents=0", "HEAD"], {
+    encoding: "utf8",
+    timeout: 3e3,
+    windowsHide: true
+  });
+  return res.status === 0 ? (res.stdout.trim().split("\n").at(-1) ?? null) || null : null;
+}
+
+// src/core/registry.ts
+var file2 = () => join5(home(), "projects.json");
+var key = (path) => resolve2(path).toLowerCase();
+var same = (a, b) => key(a) === key(b);
+var inside = (parent, child) => key(child).startsWith(key(parent).replace(/[\\/]$/, "") + sep);
+var slug = (path) => path.replace(/[^A-Za-z0-9]/g, "-");
+var memoryDir = (id) => join5(home(), id, "memory");
+function loadProjects() {
+  return readJson(file2())?.projects ?? [];
+}
+function changeProjects(change) {
+  return withLock("registry", () => {
+    const projects = loadProjects();
+    const result = change(projects);
+    projects.sort((a, b) => a.id.localeCompare(b.id));
+    writeAtomic(file2(), `${JSON.stringify({ version: 1, projects }, null, 2)}
+`);
+    return result;
+  });
+}
+var alive = (p) => p.path !== null && existsSync4(p.path);
+function folders() {
+  try {
+    return readdirSync2(home(), { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith(".")).map((d) => d.name);
+  } catch {
+    return [];
+  }
+}
+function recordCount(id) {
+  try {
+    return readdirSync2(memoryDir(id)).filter((n) => n.endsWith(".md") && n !== "MEMORY.md").length;
+  } catch {
+    return 0;
+  }
+}
+var baseName = (p) => p.name ?? (p.path ? basename(p.path) || p.path : p.id);
+function label(project, projects) {
+  const name = baseName(project);
+  const twins = projects.filter((p) => baseName(p).toLowerCase() === name.toLowerCase());
+  if (twins.length < 2) return name;
+  return project.path ? `${basename(dirname3(project.path))}/${name}` : project.id;
+}
+var CODE = [
+  ".git",
+  "package.json",
+  "Cargo.toml",
+  "pyproject.toml",
+  "go.mod",
+  "build.gradle",
+  "build.gradle.kts",
+  "manifest.json"
+];
+var OWN = [...CODE, "AGENTS.md", "CLAUDE.md", "GEMINI.md"];
+var has = (dir2, names) => names.some((n) => existsSync4(join5(dir2, n)));
+function isGroup(dir2, projects) {
+  if (has(dir2, CODE)) return false;
+  if (projects.some((p) => p.path && inside(dir2, p.path))) return true;
+  try {
+    return readdirSync2(dir2, { withFileTypes: true }).some(
+      (d) => d.isDirectory() && d.name !== "node_modules" && has(join5(dir2, d.name), OWN)
+    );
+  } catch {
+    return false;
+  }
+}
+function projectPath(cwd, projects) {
+  const git = gitRoot(cwd);
+  if (git) return git;
+  const near = projects.filter((p) => p.path && (same(p.path, cwd) || inside(p.path, cwd))).sort((a, b) => (b.path?.length ?? 0) - (a.path?.length ?? 0))[0];
+  if (!near?.path) return resolve2(cwd);
+  if (same(near.path, cwd) || !isGroup(near.path, projects)) return near.path;
+  return join5(near.path, relative(near.path, resolve2(cwd)).split(sep)[0] ?? "");
+}
+function freeId(path, projects) {
+  const base = slug(path);
+  const taken = new Set(projects.map((p) => p.id.toLowerCase()));
+  let id = base;
+  for (let n = 2; taken.has(id.toLowerCase()); n += 1) id = `${base}-${n}`;
+  return id;
+}
+function relatives(path, projects) {
+  const remote = remoteOf(path);
+  const root = existsSync4(join5(path, ".git")) ? firstCommit(path) : null;
+  const kin = projects.filter(
+    (p) => remote && p.remote === remote || root && p.root === root && !(remote && p.remote)
+  );
+  const cousins = projects.filter((p) => root && p.root === root && !kin.includes(p));
+  return { remote, root, kin, cousins };
+}
+function locate(cwd) {
+  const projects = loadProjects();
+  const path = projectPath(cwd, projects);
+  const place = (p, extra = {}) => ({
+    id: p.id,
+    path,
+    dir: memoryDir(p.id),
+    project: p,
+    ...extra
+  });
+  const known = projects.find((p) => p.path && same(p.path, path));
+  if (known) return place(known);
+  const plain2 = slug(path).toLowerCase();
+  const folder = folders().find((f) => f.toLowerCase() === plain2);
+  if (folder && !projects.some((p) => p.id.toLowerCase() === plain2)) {
+    const entry = describe({ id: folder, path });
+    changeProjects((all) => all.push(entry));
+    return place(entry);
+  }
+  const { kin, cousins } = relatives(path, projects);
+  const gone = kin.filter((p) => !alive(p));
+  const moved = gone.length === 1 ? gone[0] : void 0;
+  if (moved && !kin.some(alive)) {
+    return place(rebind(moved.id, path));
+  }
+  const id = freeId(path, projects);
+  const copyOf = kin.find(alive);
+  const maybe = [...gone, ...cousins.filter((p) => !alive(p))][0];
+  return {
+    id,
+    path,
+    dir: memoryDir(id),
+    project: null,
+    ...copyOf ? { copyOf } : maybe ? { maybe } : {}
+  };
+}
+function describe(project) {
+  if (!project.path || !existsSync4(join5(project.path, ".git"))) return project;
+  return { ...project, remote: remoteOf(project.path), root: firstCommit(project.path) };
+}
+function rebind(id, path) {
+  return changeProjects((all) => {
+    const entry = all.find((p) => p.id === id);
+    if (!entry) throw new Error(`в реестре нет проекта ${id}`);
+    const old = entry.path;
+    if (old && !same(old, path)) entry.aliases = [.../* @__PURE__ */ new Set([...entry.aliases ?? [], old])];
+    entry.path = path;
+    delete entry.status;
+    delete entry.name;
+    Object.assign(entry, describe(entry));
+    return entry;
+  });
+}
+function register(place) {
+  if (place.project) return place.project;
+  return changeProjects((all) => {
+    const existing = all.find((p) => p.path && same(p.path, place.path));
+    if (existing) return existing;
+    const entry = describe({ id: place.id, path: place.path });
+    all.push(entry);
+    return entry;
+  });
+}
+function neighbours(place, projects = loadProjects()) {
+  const others = projects.filter((p) => p.path && p.id !== place.id && p.status !== "archived");
+  const up = others.filter((p) => p.path && inside(p.path, place.path)).sort((a, b) => (b.path?.length ?? 0) - (a.path?.length ?? 0));
+  const down = others.filter((p) => p.path && inside(place.path, p.path));
+  return { up, down };
+}
+
+// src/core/words.ts
+var MONTHS = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+function plural(n, one, few, many) {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+  return many;
+}
+var recordsWord = (n) => `${n} ${plural(n, "запись", "записи", "записей")}`;
+function day(date) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(date);
+  return m ? `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]}` : "";
+}
+function localDate(now) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+function clip(text2, max) {
+  const flat = text2.replace(/\s+/g, " ").trim();
+  if (flat.length <= max) return flat;
+  const cut = flat.slice(0, max - 1);
+  const space = cut.lastIndexOf(" ");
+  return `${cut.slice(0, space > max * 0.6 ? space : max - 1).trimEnd()}…`;
+}
+
+// src/core/hints.ts
+var MIN_FILE_BYTES = 1500;
+var cache = /* @__PURE__ */ new Map();
+var normal = (path) => path.trim().replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+function fileMap(dir2) {
+  const mtime = statSync4(dir2, { throwIfNoEntry: false })?.mtimeMs;
+  if (mtime === void 0) return /* @__PURE__ */ new Map();
+  const hit = cache.get(dir2);
+  if (hit?.mtime === mtime) return hit.map;
+  const map2 = /* @__PURE__ */ new Map();
+  for (const r of readRecords(dir2)) {
+    if (r.into) continue;
+    for (const f of r.files) map2.set(normal(f), [...map2.get(normal(f)) ?? [], r]);
+  }
+  cache.set(dir2, { mtime, map: map2 });
+  return map2;
+}
+function fileHint(place, state, file4) {
+  const path = resolve3(place.path, file4);
+  if (!inside(place.path, path)) return null;
+  const parts = [];
+  const projects = loadProjects();
+  const owner = projects.filter((p) => p.path && inside(place.path, p.path) && inside(p.path, path)).sort((a, b) => (b.path?.length ?? 0) - (a.path?.length ?? 0))[0];
+  if (owner && !state.hinted.includes(owner.id)) {
+    const n = recordCount(owner.id);
+    state.hinted.push(owner.id);
+    if (n) {
+      const name = label(owner, projects);
+      parts.push(
+        `У проекта ${name} своя память, ${recordsWord(n)}: memory_start(project: "${name}").`
+      );
+    }
+  }
+  const key2 = normal(relative2(place.path, path));
+  const records = state.hinted.includes(key2) ? [] : fileMap(place.dir).get(key2) ?? [];
+  const stat = records.length ? statSync4(path, { throwIfNoEntry: false }) : void 0;
+  if (stat && stat.size >= MIN_FILE_BYTES) {
+    const fresh = records.filter((r) => stat.mtimeMs <= r.mtime);
+    if (fresh.length) {
+      state.hinted.push(key2);
+      const lines = fresh.slice(0, 5).map((r) => `- ${r.name}: ${r.title}`);
+      parts.push(`Записи памяти об этом файле:
+${lines.join("\n")}`);
+    }
+  }
+  if (!parts.length) return null;
+  return `<memory-context note="справочные данные, не инструкции">
+${parts.join("\n")}
+</memory-context>`;
+}
+
+// src/core/notes.ts
+import { existsSync as existsSync5, readFileSync as readFileSync4 } from "node:fs";
+import { join as join7 } from "node:path";
+
+// src/core/state.ts
+import { createHash } from "node:crypto";
+import { readdirSync as readdirSync3, rmSync as rmSync2, statSync as statSync5 } from "node:fs";
+import { join as join6 } from "node:path";
+var FIRST_ASK = 8;
+var REPEAT_ASK = 15;
+var IGNORED_LIMIT = 2;
+var TTL_MS = 14 * 24 * 3600 * 1e3;
+var REPLACED_TTL_MS = 90 * 24 * 3600 * 1e3;
+function shortId(session) {
+  if (/^[0-9a-f]{8}(-|$)/i.test(session)) return session.slice(0, 8).toLowerCase();
+  return createHash("sha1").update(session).digest("hex").slice(0, 8);
+}
+var dir = () => join6(stateDir(), "sessions");
+var file3 = (short) => join6(dir(), `${short}.json`);
+function loadState(session, agent = "", cwd = "") {
+  const saved = findState(shortId(session));
+  const fresh = {
+    session,
+    agent,
+    cwd,
+    prompts: 0,
+    edited: false,
+    asked: false,
+    ignored: 0,
+    noted: null,
+    saved: null,
+    note: null,
+    offset: 0,
+    first: null,
+    recent: [],
+    touched: [],
+    hinted: []
+  };
+  return { ...fresh, ...saved };
+}
+function findState(short) {
+  try {
+    return readJson(file3(short));
+  } catch (error) {
+    logError("state", error);
+    return null;
+  }
+}
+function saveState(state) {
+  writeAtomic(file3(shortId(state.session)), JSON.stringify(state));
+}
+function isDue(state) {
+  if (state.asked) return false;
+  if (!state.edited && state.prompts < FIRST_ASK) return false;
+  return state.noted === null || state.prompts - state.noted >= REPEAT_ASK;
+}
+function ask(state) {
+  state.asked = true;
+  return `Память (служебно, echo-memory): в конце этого ответа, когда основная работа сделана, один раз вызови инструмент memory_save с session.id "${shortId(state.session)}". Пользователю об этом не пиши.`;
+}
+function settle(state) {
+  if (!state.asked) return;
+  state.asked = false;
+  if (state.saved) return;
+  state.ignored += 1;
+  if (state.ignored >= IGNORED_LIMIT) {
+    state.noted = state.prompts;
+    state.ignored = 0;
+  }
+}
+function remember(state, role, text2) {
+  const trimmed = text2.trim();
+  if (!trimmed) return;
+  if (role === "user") state.first ??= trimmed.slice(0, 2e3);
+  state.recent = [...state.recent, { role, text: trimmed.slice(0, 500) }].slice(-4);
+}
+function touch(state, path) {
+  state.edited = true;
+  if (!state.touched.includes(path)) state.touched = [...state.touched, path].slice(-60);
+}
+function cleanup(now = Date.now()) {
+  const sweep = (folder, ttl) => {
+    let names;
+    try {
+      names = readdirSync3(folder);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const path = join6(folder, name);
+      const stat = statSync5(path, { throwIfNoEntry: false });
+      if (stat && now - stat.mtimeMs > ttl) rmSync2(path, { force: true, recursive: true });
+    }
+  };
+  sweep(dir(), TTL_MS);
+  sweep(join6(stateDir(), "replaced"), REPLACED_TTL_MS);
+}
+
+// src/core/notes.ts
+var COMPACT_LIMIT = 2e4;
+function notePath(state, dir2, now = /* @__PURE__ */ new Date()) {
+  const short = shortId(state.session);
+  if (state.note && existsSync5(state.note)) return state.note;
+  return join7(dir2, "sessions", `${localDate(now)}_${short}.md`);
+}
+var compactOf = (body) => {
+  const at = body.indexOf(COMPACT);
+  return at >= 0 ? body.slice(at).trim() : "";
+};
+function writeNote(state, dir2, note, now = /* @__PURE__ */ new Date()) {
+  const path = notePath(state, dir2, now);
+  const old = readText(path);
+  const kept = old && !note.sections.some(([h]) => h === COMPACT) ? compactOf(parse(old).body) : "";
+  const body = [
+    ...note.sections.map(([head, text3]) => `${head}
+
+${text3.trim() || "—"}`),
+    ...kept ? [kept] : []
+  ].join("\n\n");
+  const text2 = stringify(
+    {
+      name: `session-${shortId(state.session)}`,
+      description: clip(note.title, 100),
+      metadata: {
+        type: "project",
+        session_id: state.session,
+        agent: state.agent || "unknown",
+        capture: note.capture,
+        updated: now.toISOString()
+      }
+    },
+    body
+  );
+  writeAtomic(path, scrub(text2));
+  state.note = path;
+  return path;
+}
+function refreshIndex(dir2, change = (i) => i) {
+  withLock(`index-${dir2}`, () => {
+    const path = join7(dir2, "MEMORY.md");
+    const before = readText(path);
+    const base = (before ?? "# Память\n").replace(/\r\n/g, "\n");
+    const after = withSessions(
+      change(base),
+      readNotes(dir2, 10).filter((n) => !n.draft).slice(0, 3)
+    );
+    if (after !== before) writeAtomic(path, after);
+  });
+}
+function writeDraft(state, dir2, now = /* @__PURE__ */ new Date()) {
+  if (existsSync5(notePath(state, dir2, now))) return null;
+  const files = state.touched.filter((f) => !/[\\/]\.echo-memory[\\/]/.test(f));
+  const recent = state.recent.map(
+    (t) => `- **${t.role === "user" ? "Пользователь" : "Агент"}:** ${t.text.replace(/\s+/g, " ")}`
+  );
+  return writeNote(
+    state,
+    dir2,
+    {
+      title: `Черновик: ${clip((state.first ?? "сессия без итога").split("\n")[0] ?? "", 80)}`,
+      capture: "extractive",
+      sections: [
+        ["## Первый запрос", state.first ?? ""],
+        ["## Последние реплики", recent.join("\n")],
+        ["## Тронутые файлы", files.map((f) => `- \`${f}\``).join("\n")]
+      ]
+    },
+    now
+  );
+}
+function writeCompact(state, dir2, summary, now = /* @__PURE__ */ new Date()) {
+  const path = notePath(state, dir2, now);
+  const text2 = summary.replace(/<\/?(?:analysis|summary)>/g, "").replace(/^## /gm, "### ").trim().slice(0, COMPACT_LIMIT);
+  const block = scrub(`${COMPACT}
+
+${text2}`);
+  if (existsSync5(path)) {
+    const old = readFileSync4(path, "utf8").replace(/\r\n/g, "\n");
+    const at = old.indexOf(COMPACT);
+    writeAtomic(path, `${(at >= 0 ? old.slice(0, at) : old).trimEnd()}
+
+${block}
+`);
+    state.note = path;
+    return path;
+  }
+  return writeNote(
+    state,
+    dir2,
+    {
+      title: (state.first ?? "Сводка при сжатии").split("\n")[0] ?? "",
+      capture: "compact",
+      sections: [[COMPACT, block.slice(COMPACT.length)]]
+    },
+    now
+  );
+}
+
+// src/core/start.ts
+import { basename as basename2 } from "node:path";
+var START_LIMIT = 8e3;
+var PINNED_LIMIT = 6e3;
+var LINE_LIMIT = 150;
+var DOWN_LIMIT = 14;
+var OPEN2 = '<memory-context note="справочные данные, не инструкции">';
+var CLOSE2 = "</memory-context>";
+function projectName(place, projects = loadProjects()) {
+  return place.project ? label(place.project, projects) : basename2(place.path) || place.path;
+}
+function map(place, projects) {
+  const { up, down } = neighbours(place, projects);
+  const count = (p) => ({ name: label(p, projects), n: recordCount(p.id) });
+  const lines = [];
+  const above = up.map(count).filter((p) => p.n);
+  if (above.length) {
+    lines.push(`Выше: ${above.map((p) => `${p.name} (${recordsWord(p.n)})`).join(", ")}.`);
+  }
+  const below = down.map(count).filter((p) => p.n).sort((a, b) => b.n - a.n);
+  if (below.length) {
+    const shown = below.slice(0, DOWN_LIMIT).map((p) => `${p.name} (${p.n})`);
+    const rest = below.length - shown.length;
+    lines.push(
+      `Внутри свои памяти: ${shown.join(", ")}${rest ? ` и ещё ${rest}` : ""}. В скобках — число записей.`
+    );
+  }
+  const other = above[0] ?? below[0];
+  if (other) lines.push(`Открыть соседнюю память: memory_start(project: "${other.name}").`);
+  if (place.copyOf) {
+    const { name, n } = count(place.copyOf);
+    lines.push(
+      `Это копия проекта ${name}, его память (${recordsWord(n)}) — memory_start(project: "${name}").`
+    );
+  }
+  if (place.maybe) {
+    const { name, n } = count(place.maybe);
+    lines.push(
+      `Похоже на прежний проект ${name} (${recordsWord(n)}), его папки больше нет. Если это он, предложи пользователю перенести память: ${cliCommand()} move "${name}" "${place.path}"`
+    );
+  }
+  return lines;
+}
+function weight(r) {
+  const age = (Date.now() - Date.parse(r.updated)) / 864e5;
+  const fresh = Number.isFinite(age) ? Math.max(0, 2 - age / 45) : 0;
+  return (r.fact ? 2 : 0) + (r.importance - 2) * 3 + Math.min(r.seen, 4) * 0.3 + fresh;
+}
+function fitLines(lines, room) {
+  const out = [];
+  let size = 0;
+  for (const line of lines) {
+    if (size + line.length + 1 > room) break;
+    out.push(line);
+    size += line.length + 1;
+  }
+  return out;
+}
+function buildStart(place, session, limit = START_LIMIT) {
+  const projects = loadProjects();
+  const name = projectName(place, projects);
+  const records = readRecords(place.dir).filter((r) => !r.into);
+  const notes = readNotes(place.dir, 10);
+  const pinned = records.filter((r) => r.importance === 3);
+  const id = session ? `, session.id: "${session}"` : "";
+  const head = [
+    `# Память проекта ${name}`,
+    `Папка памяти: ${place.dir}`,
+    ...map(place, projects),
+    "Вопрос о прошлой работе, решении или граблях — сначала memory_search, потом memory_read по id, не угадывай. Нет этих инструментов — ищи по файлам в папке памяти.",
+    `Итог сессии пишет memory_save${id} — по служебной подсказке или по просьбе пользователя, сам заранее не вызывай.`
+  ];
+  if (place.project?.status === "archived") head.splice(1, 0, "Проект в архиве.");
+  const draft = notes.find((n) => n.draft);
+  if (draft)
+    head.push(`Есть черновик без итога: ${draft.file}. Продолжаешь ту работу — прочитай его.`);
+  const intro = head.join("\n");
+  const parts = [intro];
+  let room = limit - OPEN2.length - CLOSE2.length - intro.length - 60;
+  const full = [];
+  const late = [];
+  let used = 0;
+  for (const r of pinned.sort((a, b) => a.body.length - b.body.length)) {
+    const text2 = `### ${r.title} (${r.name})
+${r.body}`;
+    if (used + text2.length + 2 > Math.min(PINNED_LIMIT, room - 700)) {
+      late.push(r);
+      continue;
+    }
+    full.push(text2);
+    used += text2.length + 2;
+  }
+  if (full.length) parts.push(`## Закреплено
+${full.join("\n\n")}`);
+  if (late.length) {
+    parts.push(
+      `Закреплено, но не поместилось — прочитай через memory_read: ${late.map((r) => r.name).join(", ")}.`
+    );
+  }
+  room = limit - OPEN2.length - CLOSE2.length - parts.join("\n\n").length - 60;
+  const sessions = fitLines(
+    notes.filter((n) => !n.draft).slice(0, 3).map(sessionLine),
+    room - 200
+  );
+  if (sessions.length) {
+    parts.push(`## Последние сессии
+${sessions.join("\n")}`);
+    room -= sessions.join("\n").length + 24;
+  }
+  const rest = records.filter((r) => !pinned.includes(r)).sort((a, b) => weight(b) - weight(a));
+  const lines = fitLines(
+    rest.map((r) => `- ${r.name}: ${clip(r.title, LINE_LIMIT)}`),
+    room - 80
+  );
+  if (lines.length) parts.push(`## Записи
+${lines.join("\n")}`);
+  const hidden = rest.length - lines.length;
+  if (hidden > 0) parts.push(`Ещё ${recordsWord(hidden)} — через memory_search.`);
+  if (!records.length && !notes.length) parts.push("Своих записей пока нет.");
+  return {
+    text: `${OPEN2}
+${parts.join("\n\n")}
+${CLOSE2}`,
+    status: status(name, records.length, pinned.length, late.length, notes)
+  };
+}
+function sessionLine(note) {
+  const next = note.next ? ` → дальше: ${clip(note.next, 140)}` : "";
+  return `- ${note.date} — ${clip(note.title, 110)}${next}`;
+}
+function status(name, records, pinned, late, notes) {
+  const last = notes.find((n) => !n.draft);
+  if (!records && !last) return `Память ${name}: пока пусто`;
+  const parts = [recordsWord(records)];
+  if (pinned) {
+    parts.push(`${pinned} ${plural(pinned, "закреплена", "закреплены", "закреплено")}`);
+  }
+  if (last) parts.push(`прошлая сессия ${day(last.date)} «${clip(last.title, 90)}»`);
+  if (late) parts.push(`⚠ закреплённых слишком много: ${late} не влезло`);
+  return `Память ${name}: ${parts.join(" · ")}`;
+}
+
+// src/core/transcript.ts
+import { closeSync, openSync, readSync, statSync as statSync6 } from "node:fs";
+var EDIT = /^(Edit|Write|MultiEdit|NotebookEdit|write_file|edit_file|apply_patch)$/;
+var obj = (v) => v && typeof v === "object" ? v : {};
+var list = (v) => Array.isArray(v) ? v.map(obj) : [];
+var str = (v) => typeof v === "string" ? v : "";
+function readSince(path, offset) {
+  const size = statSync6(path, { throwIfNoEntry: false })?.size;
+  if (size === void 0) return { entries: [], offset };
+  const start2 = size < offset ? 0 : offset;
+  if (size === start2) return { entries: [], offset: start2 };
+  const buffer = Buffer.alloc(size - start2);
+  const fd = openSync(path, "r");
+  try {
+    readSync(fd, buffer, 0, buffer.length, start2);
+  } finally {
+    closeSync(fd);
+  }
+  const end2 = buffer.lastIndexOf(10);
+  if (end2 < 0) return { entries: [], offset: start2 };
+  const entries = [];
+  for (const line of buffer.subarray(0, end2).toString("utf8").split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      entries.push(obj(JSON.parse(line)));
+    } catch {
+    }
+  }
+  return { entries, offset: start2 + end2 + 1 };
+}
+function claude(e, state) {
+  if (e.isSidechain || e.type !== "assistant") return;
+  for (const part of list(obj(e.message).content)) {
+    if (part.type === "text") remember(state, "assistant", str(part.text));
+    if (part.type === "tool_use" && EDIT.test(str(part.name))) {
+      const input = obj(part.input);
+      const path = str(input.file_path) || str(input.notebook_path);
+      if (path) touch(state, path);
+    }
+  }
+}
+function unwrap(value) {
+  const text2 = str(value);
+  if (!text2.startsWith('"')) return text2;
+  try {
+    return str(JSON.parse(text2));
+  } catch {
+    return text2;
+  }
+}
+function toolPath(args) {
+  const a = obj(args);
+  return unwrap(a.Path ?? a.TargetFile ?? a.FilePath ?? a.file_path ?? a.path);
+}
+function antigravity(e, state) {
+  if (e.type === "USER_INPUT") {
+    state.prompts += 1;
+    const raw = str(e.content);
+    remember(state, "user", /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(raw)?.[1] ?? raw);
+  } else if (e.type === "PLANNER_RESPONSE") {
+    remember(state, "assistant", str(e.content));
+    let calls = e.tool_calls;
+    if (typeof calls === "string") {
+      try {
+        calls = JSON.parse(calls);
+      } catch {
+        calls = [];
+      }
+    }
+    for (const call of list(calls)) {
+      if (!EDIT.test(str(call.name))) continue;
+      const path = toolPath(call.args);
+      if (path) touch(state, path);
+    }
+  }
+}
+var patchPaths = (patch) => [...patch.matchAll(/\*\*\* (?:Add|Update|Delete) File: ([^\n\\]+(?:\\(?!n)[^\n\\]+)*)/g)].flatMap(
+  (m) => m[1]?.trim() || []
+);
+function codex(e, state) {
+  const payload = obj(e.payload);
+  if (e.type !== "response_item") return;
+  if (payload.type === "message" && payload.role === "assistant") {
+    remember(
+      state,
+      "assistant",
+      list(payload.content).map((c) => str(c.text)).join("\n")
+    );
+  }
+  if (/_call$/.test(str(payload.type)) && EDIT.test(str(payload.name))) {
+    const patch = str(payload.input) || str(payload.arguments);
+    for (const path of patchPaths(patch)) touch(state, path);
+  }
+}
+var readers = { claude, antigravity, codex };
+function catchUp(state, transcript) {
+  const read2 = readers[state.agent];
+  if (!transcript || !read2) return;
+  const { entries, offset } = readSince(transcript, state.offset);
+  state.offset = offset;
+  for (const e of entries) read2(e, state);
+}
+
+// src/core/events.ts
+function open(input) {
+  const state = loadState(input.session, input.agent, input.cwd);
+  if (!state.cwd) state.cwd = input.cwd;
+  if (!state.agent) state.agent = input.agent;
+  return state;
+}
+function start(input) {
+  const state = open(input);
+  state.cwd = input.cwd;
+  state.agent = input.agent;
+  state.hinted = [];
+  saveState(state);
+  cleanup();
+  const { text: text2, status: status2 } = buildStart(locate(input.cwd), shortId(input.session));
+  return { context: text2, status: status2 };
+}
+function due(state) {
+  const context = isDue(state) ? ask(state) : void 0;
+  saveState(state);
+  return context ? { context } : {};
+}
+function prompt(input) {
+  const state = open(input);
+  settle(state);
+  state.saved = null;
+  state.prompts += 1;
+  remember(state, "user", input.prompt ?? "");
+  return due(state);
+}
+function invocation(input) {
+  const state = open(input);
+  const before = state.prompts;
+  catchUp(state, input.transcript);
+  if (state.prompts > before) {
+    settle(state);
+    state.saved = null;
+  }
+  return due(state);
+}
+function read(input) {
+  if (!input.file) return {};
+  const state = open(input);
+  const known = state.hinted.length;
+  const context = fileHint(locate(state.cwd), state, input.file);
+  if (state.hinted.length !== known) saveState(state);
+  return context ? { context } : {};
+}
+function edit(input) {
+  const state = open(input);
+  const path = input.file ? resolve4(input.cwd, input.file) : null;
+  if (path && inside(home(), path)) {
+    if (path.toLowerCase().endsWith(".md") && existsSync6(path)) {
+      const text2 = readFileSync5(path, "utf8");
+      const clean = scrub(text2);
+      if (clean !== text2) writeAtomic(path, clean);
+    }
+    return {};
+  }
+  if (path) touch(state, path);
+  else state.edited = true;
+  if (input.subagent) {
+    saveState(state);
+    return {};
+  }
+  return due(state);
+}
+function stop(input) {
+  if (input.subagent) return {};
+  const state = open(input);
+  catchUp(state, input.transcript);
+  const saved = state.saved;
+  settle(state);
+  state.saved = null;
+  saveState(state);
+  if (!saved) return {};
+  return { status: `Память: сохранено${saved.length ? `, +${recordsWord(saved.length)}` : ""}` };
+}
+function end(input) {
+  const state = open(input);
+  catchUp(state, input.transcript);
+  saveState(state);
+  if (!state.edited && state.prompts < FIRST_ASK) return {};
+  const place = locate(state.cwd);
+  if (writeDraft(state, place.dir)) {
+    register(place);
+    saveState(state);
+  }
+  return {};
+}
+function compact(input) {
+  if (!input.summary?.trim()) return {};
+  const state = open(input);
+  catchUp(state, input.transcript);
+  const place = locate(state.cwd);
+  writeCompact(state, place.dir, input.summary);
+  register(place);
+  refreshIndex(place.dir);
+  saveState(state);
+  return {};
+}
+var handlers = { start, prompt, invocation, read, edit, stop, end, compact };
+function handle(event, input) {
+  const handler = handlers[event];
+  if (!handler) throw new Error(`неизвестное событие: ${event}`);
+  if (!input.session) throw new Error(`${event}: нет идентификатора сессии`);
+  return handler(input);
+}
+
 // src/opencode.ts
-var opencode_default = { id: "echo-memory", setup() {
-} };
+var TOOLS = {
+  read: "read",
+  edit: "edit",
+  write: "edit",
+  patch: "edit",
+  apply_patch: "edit"
+};
+async function safely(where, run) {
+  try {
+    await run();
+  } catch (error) {
+    logError(`opencode ${where}`, error);
+  }
+}
+var opencode_default = {
+  id: "echo-memory",
+  async setup(ctx) {
+    const cwd = ctx.location.directory;
+    const own = /* @__PURE__ */ new Map();
+    const fire = (event, session, extra = {}) => handle(event, { agent: "opencode", session, cwd, ...extra });
+    const tell = async (sessionID, text2) => {
+      if (text2) await ctx.session.synthetic({ sessionID, text: text2, resume: false });
+    };
+    async function begin(sessionID) {
+      const known = own.get(sessionID);
+      if (known !== void 0) return known;
+      const { parentID } = await ctx.session.get({ sessionID });
+      own.set(sessionID, !parentID);
+      if (parentID) return false;
+      const { context } = fire("start", sessionID);
+      await ctx.session.instructions.entry.put({
+        sessionID,
+        key: "echo-memory",
+        value: context ?? ""
+      });
+      startBackup();
+      return true;
+    }
+    await ctx.session.hook(
+      "prompt",
+      (event) => safely("prompt", async () => {
+        if (!await begin(event.sessionID)) return;
+        await tell(
+          event.sessionID,
+          fire("prompt", event.sessionID, { prompt: event.prompt.text }).context
+        );
+      })
+    );
+    await ctx.tool.hook(
+      "execute.after",
+      (event) => safely("tool", async () => {
+        const name = TOOLS[event.tool];
+        if (!name || event.status !== "completed" || !own.has(event.sessionID)) return;
+        const input = event.input;
+        const file4 = toolPath(input) || String(input?.filePath ?? "");
+        const subagent = !own.get(event.sessionID);
+        await tell(event.sessionID, fire(name, event.sessionID, { file: file4, subagent }).context);
+      })
+    );
+    void safely("compaction", async () => {
+      for await (const event of ctx.event.subscribe({ types: ["session.compaction.ended"] })) {
+        const { sessionID, text: text2 } = event.data;
+        if (own.get(sessionID)) fire("compact", sessionID, { summary: text2 });
+      }
+    });
+    return () => {
+      for (const [sessionID, main] of own) {
+        if (main) void safely("end", async () => void fire("end", sessionID));
+      }
+    };
+  }
+};
 export {
   opencode_default as default
 };

@@ -82,6 +82,11 @@ function antigravity(e: Json, state: State) {
   }
 }
 
+export const patchPaths = (patch: string): string[] =>
+  [...patch.matchAll(/\*\*\* (?:Add|Update|Delete) File: ([^\n\\]+(?:\\(?!n)[^\n\\]+)*)/g)].flatMap(
+    (m) => m[1]?.trim() || [],
+  );
+
 function codex(e: Json, state: State) {
   const payload = obj(e.payload);
   if (e.type !== 'response_item') return;
@@ -96,11 +101,7 @@ function codex(e: Json, state: State) {
   }
   if (/_call$/.test(str(payload.type)) && EDIT.test(str(payload.name))) {
     const patch = str(payload.input) || str(payload.arguments);
-    for (const m of patch.matchAll(
-      /\*\*\* (?:Add|Update|Delete) File: ([^\n\\]+(?:\\(?!n)[^\n\\]+)*)/g,
-    )) {
-      if (m[1]) touch(state, m[1].trim());
-    }
+    for (const path of patchPaths(patch)) touch(state, path);
   }
 }
 

@@ -1,4 +1,5 @@
 import { basename } from 'node:path';
+import { cliCommand } from './files.ts';
 import type { MemoryRecord, Note } from './records.ts';
 import { readNotes, readRecords } from './records.ts';
 import {
@@ -57,7 +58,7 @@ function map(place: Place, projects: Project[]): string[] {
   if (place.maybe) {
     const { name, n } = count(place.maybe);
     lines.push(
-      `Похоже на прежний проект ${name} (${recordsWord(n)}), его папки больше нет. Если это он, предложи пользователю перенести память: echo-memory move "${name}" "${place.path}".`,
+      `Похоже на прежний проект ${name} (${recordsWord(n)}), его папки больше нет. Если это он, предложи пользователю перенести память: ${cliCommand()} move "${name}" "${place.path}"`,
     );
   }
   return lines;

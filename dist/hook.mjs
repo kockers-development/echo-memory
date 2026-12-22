@@ -50,6 +50,7 @@ var LOCK_STALE_MS = 15e3;
 var BUSY = /* @__PURE__ */ new Set(["EPERM", "EBUSY", "EACCES"]);
 var home = () => process.env.ECHO_MEMORY_HOME || join(homedir(), ".echo-memory");
 var stateDir = () => join(home(), ".state");
+var cliCommand = () => `node "${join(home(), ".app", "dist", "cli.mjs")}"`;
 function sleep(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
@@ -164,12 +165,14 @@ function startBackup() {
   if (Date.now() - (backupState().tried ?? 0) < EVERY_MS) return;
   const cli = fileURLToPath(new URL("./cli.mjs", import.meta.url));
   if (!existsSync2(cli)) return;
-  spawn(process.execPath, [cli, "backup", "--quiet"], {
+  const node = /node(\.exe)?$/i.test(process.execPath) ? process.execPath : "node";
+  spawn(node, [cli, "backup", "--quiet"], {
     detached: true,
     stdio: "ignore",
     windowsHide: true
   }).unref();
 }
+var IGNORE = [".app/", ".state/", ".legacy/", "*.tmp", ""].join("\n");
 
 // src/core/events.ts
 import { existsSync as existsSync6, readFileSync as readFileSync5 } from "node:fs";
@@ -915,7 +918,7 @@ function map(place, projects) {
   if (place.maybe) {
     const { name: name2, n } = count(place.maybe);
     lines.push(
-      `Похоже на прежний проект ${name2} (${recordsWord(n)}), его папки больше нет. Если это он, предложи пользователю перенести память: echo-memory move "${name2}" "${place.path}".`
+      `Похоже на прежний проект ${name2} (${recordsWord(n)}), его папки больше нет. Если это он, предложи пользователю перенести память: ${cliCommand()} move "${name2}" "${place.path}"`
     );
   }
   return lines;
@@ -1095,6 +1098,9 @@ function antigravity(e, state) {
     }
   }
 }
+var patchPaths = (patch) => [...patch.matchAll(/\*\*\* (?:Add|Update|Delete) File: ([^\n\\]+(?:\\(?!n)[^\n\\]+)*)/g)].flatMap(
+  (m) => m[1]?.trim() || []
+);
 function codex(e, state) {
   const payload = obj(e.payload);
   if (e.type !== "response_item") return;
@@ -1107,11 +1113,7 @@ function codex(e, state) {
   }
   if (/_call$/.test(str(payload.type)) && EDIT.test(str(payload.name))) {
     const patch = str(payload.input) || str(payload.arguments);
-    for (const m of patch.matchAll(
-      /\*\*\* (?:Add|Update|Delete) File: ([^\n\\]+(?:\\(?!n)[^\n\\]+)*)/g
-    )) {
-      if (m[1]) touch(state, m[1].trim());
-    }
+    for (const path of patchPaths(patch)) touch(state, path);
   }
 }
 var readers = { claude, antigravity, codex };
@@ -1295,7 +1297,7 @@ function read2(agent2, raw) {
     cwd: str2(raw.cwd) || process.cwd(),
     prompt: str2(raw.prompt),
     transcript: str2(raw.transcript_path),
-    file: toolPath(tool),
+    file: toolPath(tool) || patchPaths(str2(tool?.command))[0],
     summary: str2(raw.compact_summary),
     subagent: Boolean(raw.agent_id)
   };

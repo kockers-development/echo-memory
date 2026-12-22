@@ -1,0 +1,33 @@
+{
+  "echo-memory": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./dist/hook.mjs antigravity SessionStart",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./dist/hook.mjs antigravity PreInvocation",
+        "timeout": 10
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./dist/hook.mjs antigravity PostToolUse",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      { "type": "command", "command": "node ./dist/hook.mjs antigravity Stop", "timeout": 10 }
+    ]
+  }
+}

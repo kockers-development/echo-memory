@@ -35,11 +35,22 @@ export function startBackup() {
   if (Date.now() - (backupState().tried ?? 0) < EVERY_MS) return;
   const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
   if (!existsSync(cli)) return;
-  spawn(process.execPath, [cli, 'backup', '--quiet'], {
+  const node = /node(\.exe)?$/i.test(process.execPath) ? process.execPath : 'node';
+  spawn(node, [cli, 'backup', '--quiet'], {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
   }).unref();
+}
+
+const IGNORE = ['.app/', '.state/', '.legacy/', '*.tmp', ''].join('\n');
+
+export function setRemote(url: string) {
+  if (!existsSync(join(home(), '.git'))) git('init', '-q', '-b', 'main');
+  const ignore = join(home(), '.gitignore');
+  if (!existsSync(ignore)) writeAtomic(ignore, IGNORE);
+  const known = git('remote').split('\n').includes('origin');
+  git('remote', known ? 'set-url' : 'add', 'origin', url);
 }
 
 function scrubChanged() {
@@ -67,7 +78,7 @@ export function backup(now = Date.now()): string {
       const dirty = git('status', '--porcelain') !== '';
       if (dirty) git('commit', '-q', '-m', `memory: ${new Date(now).toISOString().slice(0, 10)}`);
       const remote = git('remote') !== '';
-      if (remote) git('push', '-q', 'origin', 'HEAD');
+      if (remote) git('push', '-q', '-u', 'origin', 'HEAD');
       write({ tried: now, pushed: remote ? now : before.pushed, error: null });
       const done = dirty ? 'Изменения записаны' : 'Изменений нет';
       return remote ? `${done}, копия на GitHub свежая` : `${done}, внешняя копия не настроена`;
