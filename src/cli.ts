@@ -88,6 +88,14 @@ function preview(steps: Step[]) {
   }
 }
 
+function report(steps: Step[]) {
+  for (const { agent, error } of steps) {
+    if (!error) continue;
+    say(`⚠ ${agent.name}: ${error}`);
+    process.exitCode = 1;
+  }
+}
+
 async function install() {
   const steps = plan(pick(), 'install');
   if (!steps.length) throw new Error('не нашлось ни одного из поддерживаемых агентов');
@@ -102,7 +110,7 @@ async function install() {
   if (existsSync(saved)) say(`Прежние настройки: ${saved}`);
   for (const { agent, error } of steps) if (agent.after && !error) say(`• ${agent.after}`);
   say(`Проверить: ${cliCommand()} doctor`);
-  if (steps.some((s) => s.error)) process.exitCode = 1;
+  report(steps);
 }
 
 async function uninstall() {
@@ -112,6 +120,7 @@ async function uninstall() {
   if (!(await agreed('\nОтключить?'))) return;
   disconnect(steps);
   say(`\nГотово. Память осталась в ${home()}`);
+  report(steps);
 }
 
 function need(query: string | undefined): Project {

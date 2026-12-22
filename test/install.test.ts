@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { editToml } from '../src/agents/codex.ts';
@@ -75,7 +75,13 @@ it('ставится во все четыре агента и убирается
   expect(json('.claude.json')).toMatchObject({ numStartups: 5, mcpServers: { a: {} } });
   expect(json('.claude.json').mcpServers['echo-memory'].args[0]).toMatch(/\.app\/dist\/server/);
   expect(existsSync(at('.claude', 'commands', 'echo-memory', 'tidy.md'))).toBe(true);
-  expect(existsSync(at('.gemini', 'config', 'plugins', 'echo-memory', 'hooks.json'))).toBe(true);
+  const plugin = ['.gemini', 'config', 'plugins', 'echo-memory'];
+  expect(json(...plugin, 'hooks.json')['echo-memory'].Stop[0].command).toMatch(
+    /^node "[^"]+\/\.app\/dist\/hook\.mjs" antigravity Stop$/,
+  );
+  expect(json(...plugin, 'mcp_config.json').mcpServers['echo-memory'].args[0]).toMatch(
+    /\/\.app\/dist\/server\.mjs$/,
+  );
   expect(text('.config', 'opencode', 'opencode.json')).toContain('\r\n\t"mcp"');
   expect(text('.codex', 'config.toml').startsWith(TOML)).toBe(true);
   expect(json('.codex', 'hooks.json').hooks.SessionStart).toHaveLength(1);
@@ -115,20 +121,36 @@ it('битые настройки одного агента не трогает 
   expect(existsSync(at('.codex', 'hooks.json'))).toBe(true);
 });
 
+it('сбой записи у одного агента не останавливает следующих', () => {
+  profile();
+  put(at('.config', 'opencode', 'plugins', 'echo-memory', 'index.ts', 'x'), '');
+  const res = cli('install', '--yes');
+  expect(res.code).toBe(1);
+  expect(res.out).toContain('⚠ OpenCode');
+  expect(existsSync(at('.codex', 'hooks.json'))).toBe(true);
+});
+
 it('прежнюю папку плагина Antigravity сохраняет, клон репозитория не трогает', () => {
   profile();
   const plugin = at('.gemini', 'config', 'plugins', 'echo-memory');
   put(join(plugin, 'old.txt'), 'прежний');
   cli('install', 'antigravity', '--yes');
-  expect(lstatSync(plugin).isSymbolicLink()).toBe(true);
+  expect(readdirSync(plugin).sort()).toEqual([
+    'assets',
+    'hooks.json',
+    'mcp_config.json',
+    'plugin.json',
+    'skills',
+  ]);
   const configs = join(mem, '.state', 'configs');
   const saved = readdirSync(configs, { recursive: true, encoding: 'utf8' });
   expect(saved.some((f) => f.endsWith('old.txt'))).toBe(true);
   cli('uninstall', '--yes');
   expect(existsSync(join(mem, '.app', 'plugin.json'))).toBe(true);
+  expect(existsSync(join(plugin, 'plugin.json'))).toBe(false);
   put(join(plugin, '.git', 'HEAD'), 'ref');
   cli('install', 'antigravity', '--yes');
-  expect(lstatSync(plugin).isSymbolicLink()).toBe(false);
+  expect(existsSync(join(plugin, 'plugin.json'))).toBe(false);
 });
 
 it('doctor видит живую установку и сломанные настройки', () => {

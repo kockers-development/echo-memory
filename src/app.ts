@@ -50,7 +50,7 @@ export function plan(ids: string[], kind: 'install' | 'remove'): Step[] {
       return {
         agent,
         changes: [],
-        error: error instanceof Error ? error.message : String(error),
+        error: reason(error),
       };
     }
   });
@@ -73,28 +73,39 @@ export function copyProgram() {
 
 const stamp = () => new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
 
+const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+function each(steps: Step[], run: (step: Step) => void) {
+  for (const step of steps) {
+    if (step.error) continue;
+    try {
+      run(step);
+    } catch (error) {
+      step.error = reason(error);
+    }
+  }
+}
+
 export function connect(steps: Step[]): string {
   const backup = join(stateDir(), 'configs', stamp());
-  for (const { agent, changes, error } of steps) {
-    if (error) continue;
+  each(steps, ({ agent, changes }) => {
     const created = apply(changes, backup);
     const now = installed();
     saveInstalled({
       agents: [...new Set([...now.agents, agent.id])],
       created: [...new Set([...now.created, ...created])],
     });
-  }
+  });
   return backup;
 }
 
 export function disconnect(steps: Step[]): string {
   const backup = join(stateDir(), 'configs', stamp());
-  for (const { agent, changes, error } of steps) {
-    if (error) continue;
+  each(steps, ({ agent, changes }) => {
     apply(changes, backup);
     const now = installed();
     saveInstalled({ ...now, agents: now.agents.filter((id) => id !== agent.id) });
-  }
+  });
   const now = installed();
   if (!now.agents.length) {
     dropEmpty(now.created);

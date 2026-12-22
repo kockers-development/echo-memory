@@ -5,10 +5,8 @@ import {
   mkdirSync,
   readdirSync,
   realpathSync,
-  renameSync,
   rmdirSync,
   rmSync,
-  symlinkSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { home, readJson, readText, stateDir, writeAtomic } from '../core/files.ts';
@@ -18,7 +16,6 @@ export type Json = Record<string, unknown>;
 export interface Change {
   path: string;
   text?: string;
-  link?: string;
 }
 
 export interface Agent {
@@ -98,44 +95,17 @@ function missing(path: string): string[] {
   return out;
 }
 
-function setAside(path: string, backup: string) {
-  const copy = join(backup, path.replace(/[:\\/]+/g, '-'));
-  mkdirSync(backup, { recursive: true });
-  const stat = lstatSync(path);
-  if (!stat.isDirectory()) {
-    cpSync(path, copy);
-    return;
-  }
-  try {
-    renameSync(path, copy);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
-    cpSync(path, copy, { recursive: true });
-    rmSync(path, { recursive: true });
-  }
-}
-
 export function apply(changes: Change[], backup: string): string[] {
   const created: string[] = [];
-  for (const { path, text, link } of changes) {
-    const linked = lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
-    if (text !== undefined) {
-      const target = linked ? realpathSync(path) : path;
-      created.push(...missing(target));
-      if (existsSync(target)) setAside(target, backup);
-      writeAtomic(target, text);
-      continue;
+  for (const { path, text } of changes) {
+    const target = existsSync(path) ? realpathSync(path) : path;
+    created.push(...missing(target));
+    if (existsSync(target)) {
+      mkdirSync(backup, { recursive: true });
+      cpSync(target, join(backup, target.replace(/[:\\/]+/g, '-')));
     }
-    if (linked) rmSync(path);
-    else if (existsSync(path)) {
-      setAside(path, backup);
-      rmSync(path, { force: true });
-    }
-    if (link !== undefined) {
-      created.push(...missing(path));
-      mkdirSync(dirname(path), { recursive: true });
-      symlinkSync(link, path, 'junction');
-    }
+    if (text === undefined) rmSync(target, { force: true });
+    else writeAtomic(target, text);
   }
   return created;
 }
@@ -148,8 +118,7 @@ export function dropEmpty(created: string[]) {
   }
 }
 
-export const describeChange = ({ path, text, link }: Change) => {
-  if (link !== undefined) return `${path} → ${link}`;
+export const describeChange = ({ path, text }: Change) => {
   if (text === undefined) return `${path} — убрать`;
   return existsSync(path) ? path : `${path} — новый ${basename(path)}`;
 };

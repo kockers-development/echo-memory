@@ -1,23 +1,43 @@
-import { existsSync, lstatSync, readlinkSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { same } from '../core/registry.ts';
-import { type Agent, appDir, type Change } from './plan.ts';
+import { readText } from '../core/files.ts';
+import { type Agent, type Change, dropIfPresent, putText, script, skills } from './plan.ts';
 
 const config = () => join(homedir(), '.gemini', 'config');
 const plugin = () => join(config(), 'plugins', 'echo-memory');
-const isLink = () => lstatSync(plugin(), { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
-const isClone = () => !isLink() && existsSync(join(plugin(), '.git'));
+const isClone = () => existsSync(join(plugin(), '.git'));
+
+function wanted(root: string): Map<string, string> {
+  const files = new Map(
+    ['plugin.json', 'hooks.json', 'mcp_config.json', join('assets', 'logo.svg')].map((name) => [
+      name,
+      (readText(join(root, name)) ?? '')
+        .replaceAll('node ./dist/hook.mjs', `node \\"${script('hook.mjs')}\\"`)
+        .replaceAll('$' + '{PLUGIN_ROOT}/dist/server.mjs', script('server.mjs')),
+    ]),
+  );
+  for (const s of skills(root)) files.set(join('skills', s.name, 'SKILL.md'), s.text);
+  return files;
+}
+
+function present(): string[] {
+  if (!existsSync(plugin())) return [];
+  return readdirSync(plugin(), { recursive: true, withFileTypes: true })
+    .filter((d) => d.isFile())
+    .map((d) => join(d.parentPath, d.name));
+}
 
 export const antigravity: Agent = {
   id: 'antigravity',
   name: 'Antigravity',
   found: () => existsSync(config()),
-  install: (): Change[] => {
+  install: (root): Change[] => {
     if (isClone()) return [];
-    if (isLink() && same(readlinkSync(plugin()), appDir())) return [];
-    return [{ path: plugin(), link: appDir() }];
+    const files = [...wanted(root)].map(([name, text]) => ({ path: join(plugin(), name), text }));
+    const extra = present().filter((path) => !files.some((f) => f.path === path));
+    return [...files.flatMap((f) => putText(f.path, f.text)), ...dropIfPresent(extra)];
   },
-  remove: () => (isLink() ? [{ path: plugin() }] : []),
+  remove: () => (isClone() ? [] : dropIfPresent(present())),
   after: 'Antigravity подхватит память в новом диалоге.',
 };

@@ -14,10 +14,8 @@ import {
   mkdirSync as mkdirSync2,
   readdirSync,
   realpathSync,
-  renameSync as renameSync2,
   rmdirSync as rmdirSync2,
-  rmSync as rmSync2,
-  symlinkSync
+  rmSync as rmSync2
 } from "node:fs";
 import { basename, dirname as dirname2, join as join2 } from "node:path";
 
@@ -170,43 +168,17 @@ function missing(path) {
   for (let p = path; !lstatSync(p, { throwIfNoEntry: false }); p = dirname2(p)) out.push(p);
   return out;
 }
-function setAside(path, backup2) {
-  const copy = join2(backup2, path.replace(/[:\\/]+/g, "-"));
-  mkdirSync2(backup2, { recursive: true });
-  const stat = lstatSync(path);
-  if (!stat.isDirectory()) {
-    cpSync(path, copy);
-    return;
-  }
-  try {
-    renameSync2(path, copy);
-  } catch (error) {
-    if (error.code !== "EXDEV") throw error;
-    cpSync(path, copy, { recursive: true });
-    rmSync2(path, { recursive: true });
-  }
-}
 function apply(changes, backup2) {
   const created = [];
-  for (const { path, text: text2, link } of changes) {
-    const linked = lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
-    if (text2 !== void 0) {
-      const target = linked ? realpathSync(path) : path;
-      created.push(...missing(target));
-      if (existsSync2(target)) setAside(target, backup2);
-      writeAtomic(target, text2);
-      continue;
+  for (const { path, text: text2 } of changes) {
+    const target = existsSync2(path) ? realpathSync(path) : path;
+    created.push(...missing(target));
+    if (existsSync2(target)) {
+      mkdirSync2(backup2, { recursive: true });
+      cpSync(target, join2(backup2, target.replace(/[:\\/]+/g, "-")));
     }
-    if (linked) rmSync2(path);
-    else if (existsSync2(path)) {
-      setAside(path, backup2);
-      rmSync2(path, { force: true });
-    }
-    if (link !== void 0) {
-      created.push(...missing(path));
-      mkdirSync2(dirname2(path), { recursive: true });
-      symlinkSync(link, path, "junction");
-    }
+    if (text2 === void 0) rmSync2(target, { force: true });
+    else writeAtomic(target, text2);
   }
   return created;
 }
@@ -217,308 +189,61 @@ function dropEmpty(created) {
     if (readdirSync(path).length === 0) rmdirSync2(path);
   }
 }
-var describeChange = ({ path, text: text2, link }) => {
-  if (link !== void 0) return `${path} → ${link}`;
+var describeChange = ({ path, text: text2 }) => {
   if (text2 === void 0) return `${path} — убрать`;
   return existsSync2(path) ? path : `${path} — новый ${basename(path)}`;
 };
 
 // src/app.ts
-import { cpSync as cpSync2, existsSync as existsSync9, mkdirSync as mkdirSync3, readdirSync as readdirSync3, rmSync as rmSync3 } from "node:fs";
+import { cpSync as cpSync2, existsSync as existsSync9, mkdirSync as mkdirSync3, readdirSync as readdirSync4, rmSync as rmSync3 } from "node:fs";
 import { join as join9 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/agents/antigravity.ts
-import { existsSync as existsSync5, lstatSync as lstatSync2, readlinkSync } from "node:fs";
-import { homedir as homedir4 } from "node:os";
-import { join as join5 } from "node:path";
-
-// src/core/registry.ts
-import { existsSync as existsSync4, readdirSync as readdirSync2 } from "node:fs";
-import { homedir as homedir3 } from "node:os";
-import { basename as basename2, dirname as dirname4, join as join4, relative, resolve as resolve2, sep } from "node:path";
-
-// src/core/git.ts
-import { spawnSync } from "node:child_process";
-import { existsSync as existsSync3, readFileSync as readFileSync2, statSync as statSync2 } from "node:fs";
+import { existsSync as existsSync3, readdirSync as readdirSync2 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname3, isAbsolute, join as join3, resolve } from "node:path";
-function commonDir(gitFile, dir4) {
-  const match = /^gitdir:\s*(.+)$/m.exec(readFileSync2(gitFile, "utf8"));
-  if (!match?.[1]) return null;
-  const gitdir = resolve(dir4, match[1].trim());
-  const common = readText(join3(gitdir, "commondir"))?.trim();
-  if (!common) return gitdir;
-  return isAbsolute(common) ? common : resolve(gitdir, common);
-}
-function hasCommit(gitDir) {
-  const head = readText(join3(gitDir, "HEAD"))?.trim() ?? "";
-  const ref = /^ref:\s*(.+)$/.exec(head)?.[1];
-  if (!ref) return /^[0-9a-f]{40}/.test(head);
-  if (existsSync3(join3(gitDir, ref))) return true;
-  return readText(join3(gitDir, "packed-refs"))?.includes(` ${ref}`) ?? false;
-}
-function gitRoot(cwd) {
-  const user = homedir2().toLowerCase();
-  let dir4 = resolve(cwd);
-  for (; ; ) {
-    if (`${user}\\`.startsWith(`${dir4.toLowerCase().replace(/\\$/, "")}\\`)) return null;
-    const git2 = join3(dir4, ".git");
-    const stat = statSync2(git2, { throwIfNoEntry: false });
-    if (stat?.isFile()) {
-      const common = commonDir(git2, dir4);
-      return common && /[\\/]\.git$/.test(common) ? dirname3(common) : dir4;
-    }
-    if (stat && hasCommit(git2)) return dir4;
-    const parent = dirname3(dir4);
-    if (parent === dir4) return null;
-    dir4 = parent;
-  }
-}
-function normalizeRemote(url) {
-  return url.trim().replace(/^[a-z+]+:\/\//i, "").replace(/^[^@/]+@/, "").replace(":", "/").replace(/\/+$/, "").replace(/\.git$/i, "").toLowerCase();
-}
-function remoteOf(root2) {
-  const git2 = join3(root2, ".git");
-  const stat = statSync2(git2, { throwIfNoEntry: false });
-  if (!stat) return null;
-  const dir4 = stat.isFile() ? commonDir(git2, root2) : git2;
-  const config4 = dir4 ? readText(join3(dir4, "config")) : null;
-  const section = /\[remote "origin"\]([^[]*)/.exec(config4 ?? "")?.[1];
-  const url = /^\s*url\s*=\s*(.+)$/m.exec(section ?? "")?.[1];
-  return url ? normalizeRemote(url) : null;
-}
-function firstCommit(root2) {
-  const res = spawnSync("git", ["-C", root2, "rev-list", "--max-parents=0", "HEAD"], {
-    encoding: "utf8",
-    timeout: 3e3,
-    windowsHide: true
-  });
-  return res.status === 0 ? (res.stdout.trim().split("\n").at(-1) ?? null) || null : null;
-}
-
-// src/core/registry.ts
-var file = () => join4(home(), "projects.json");
-var key = (path) => resolve2(path).toLowerCase();
-var same = (a, b) => key(a) === key(b);
-var inside = (parent, child) => key(child).startsWith(key(parent).replace(/[\\/]$/, "") + sep);
-var slug = (path) => path.replace(/[^A-Za-z0-9]/g, "-");
-var memoryDir = (id) => join4(home(), id, "memory");
-function loadProjects() {
-  return readJson(file())?.projects ?? [];
-}
-function changeProjects(change) {
-  return withLock("registry", () => {
-    const projects2 = loadProjects();
-    const result = change(projects2);
-    projects2.sort((a, b) => a.id.localeCompare(b.id));
-    writeAtomic(file(), `${JSON.stringify({ version: 1, projects: projects2 }, null, 2)}
-`);
-    return result;
-  });
-}
-var alive = (p) => p.path !== null && existsSync4(p.path);
-function folders() {
-  try {
-    return readdirSync2(home(), { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith(".")).map((d) => d.name);
-  } catch {
-    return [];
-  }
-}
-function recordCount(id) {
-  try {
-    return readdirSync2(memoryDir(id)).filter((n) => n.endsWith(".md") && n !== "MEMORY.md").length;
-  } catch {
-    return 0;
-  }
-}
-var baseName = (p) => p.name ?? (p.path ? basename2(p.path) || p.path : p.id);
-function label(project, projects2) {
-  const name = baseName(project);
-  const twins = projects2.filter((p) => baseName(p).toLowerCase() === name.toLowerCase());
-  if (twins.length < 2) return name;
-  return project.path ? `${basename2(dirname4(project.path))}/${name}` : project.id;
-}
-var CODE = [
-  ".git",
-  "package.json",
-  "Cargo.toml",
-  "pyproject.toml",
-  "go.mod",
-  "build.gradle",
-  "build.gradle.kts",
-  "manifest.json"
-];
-var OWN = [...CODE, "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".agents", ".claude"];
-var has = (dir4, names) => names.some((n) => existsSync4(join4(dir4, n)));
-function isGroup(dir4, projects2) {
-  if (has(dir4, CODE)) return false;
-  if (projects2.some((p) => p.path && inside(dir4, p.path))) return true;
-  try {
-    return readdirSync2(dir4, { withFileTypes: true }).some(
-      (d) => d.isDirectory() && d.name !== "node_modules" && has(join4(dir4, d.name), OWN)
-    );
-  } catch {
-    return false;
-  }
-}
-function projectPath(cwd, projects2) {
-  const git2 = gitRoot(cwd);
-  if (git2) return git2;
-  const near = projects2.filter((p) => p.path && (same(p.path, cwd) || inside(p.path, cwd))).sort((a, b) => (b.path?.length ?? 0) - (a.path?.length ?? 0))[0];
-  if (!near?.path) return resolve2(cwd);
-  if (same(near.path, homedir3())) return resolve2(cwd);
-  if (same(near.path, cwd) || !isGroup(near.path, projects2)) return near.path;
-  let path = near.path;
-  for (const part of relative(near.path, resolve2(cwd)).split(sep)) {
-    path = join4(path, part);
-    if (!isGroup(path, projects2)) break;
-  }
-  return path;
-}
-function freeId(path, projects2) {
-  const base = slug(path);
-  const taken = new Set(projects2.map((p) => p.id.toLowerCase()));
-  let id = base;
-  for (let n = 2; taken.has(id.toLowerCase()); n += 1) id = `${base}-${n}`;
-  return id;
-}
-function relatives(path, projects2) {
-  const remote = remoteOf(path);
-  const root2 = existsSync4(join4(path, ".git")) ? firstCommit(path) : null;
-  const kin = projects2.filter(
-    (p) => remote && p.remote === remote || root2 && p.root === root2 && !(remote && p.remote)
+import { join as join3 } from "node:path";
+var config = () => join3(homedir2(), ".gemini", "config");
+var plugin = () => join3(config(), "plugins", "echo-memory");
+var isClone = () => existsSync3(join3(plugin(), ".git"));
+function wanted(root2) {
+  const files = new Map(
+    ["plugin.json", "hooks.json", "mcp_config.json", join3("assets", "logo.svg")].map((name) => [
+      name,
+      (readText(join3(root2, name)) ?? "").replaceAll("node ./dist/hook.mjs", `node \\"${script("hook.mjs")}\\"`).replaceAll("${PLUGIN_ROOT}/dist/server.mjs", script("server.mjs"))
+    ])
   );
-  const cousins = projects2.filter((p) => root2 && p.root === root2 && !kin.includes(p));
-  return { remote, root: root2, kin, cousins };
+  for (const s of skills(root2)) files.set(join3("skills", s.name, "SKILL.md"), s.text);
+  return files;
 }
-function locate(cwd) {
-  const projects2 = loadProjects();
-  const path = projectPath(cwd, projects2);
-  const place = (p, extra = {}) => ({
-    id: p.id,
-    path,
-    dir: memoryDir(p.id),
-    project: p,
-    ...extra
-  });
-  const known = projects2.find((p) => p.path && same(p.path, path));
-  if (known) return place(known);
-  const plain = slug(path).toLowerCase();
-  const folder = folders().find((f) => f.toLowerCase() === plain);
-  if (folder && !projects2.some((p) => p.id.toLowerCase() === plain)) {
-    const entry = describe({ id: folder, path });
-    changeProjects((all) => all.push(entry));
-    return place(entry);
-  }
-  const { kin, cousins } = relatives(path, projects2);
-  const gone = kin.filter((p) => !alive(p));
-  const moved = gone.length === 1 ? gone[0] : void 0;
-  if (moved && !kin.some(alive)) {
-    return place(rebind(moved.id, path));
-  }
-  const id = freeId(path, projects2);
-  const copyOf = kin.find(alive);
-  const maybe = [...gone, ...cousins.filter((p) => !alive(p))][0];
-  return {
-    id,
-    path,
-    dir: memoryDir(id),
-    project: null,
-    ...copyOf ? { copyOf } : maybe ? { maybe } : {}
-  };
+function present() {
+  if (!existsSync3(plugin())) return [];
+  return readdirSync2(plugin(), { recursive: true, withFileTypes: true }).filter((d) => d.isFile()).map((d) => join3(d.parentPath, d.name));
 }
-function describe(project) {
-  if (!project.path || !existsSync4(join4(project.path, ".git"))) return project;
-  return { ...project, remote: remoteOf(project.path), root: firstCommit(project.path) };
-}
-function rebind(id, path) {
-  return changeProjects((all) => {
-    const entry = all.find((p) => p.id === id);
-    if (!entry) throw new Error(`в реестре нет проекта ${id}`);
-    const old = entry.path;
-    if (old && !same(old, path)) entry.aliases = [.../* @__PURE__ */ new Set([...entry.aliases ?? [], old])];
-    entry.path = path;
-    delete entry.status;
-    delete entry.name;
-    Object.assign(entry, describe(entry));
-    return entry;
-  });
-}
-function neighbours(place, projects2 = loadProjects()) {
-  const others = projects2.filter((p) => p.path && p.id !== place.id && p.status !== "archived");
-  const up = others.filter((p) => p.path && inside(p.path, place.path)).sort((a, b) => (b.path?.length ?? 0) - (a.path?.length ?? 0));
-  const down = others.filter((p) => p.path && inside(place.path, p.path));
-  return { up, down };
-}
-function findProject(query, projects2 = loadProjects()) {
-  const q = query.trim().toLowerCase();
-  if (!q) return null;
-  const names = (p) => [
-    p.id,
-    label(p, projects2),
-    baseName(p),
-    p.path ?? "",
-    ...p.aliases ?? [],
-    ...(p.aliases ?? []).map((a) => basename2(a))
-  ];
-  const exact = projects2.filter((p) => names(p).some((n) => n.toLowerCase() === q));
-  const live = exact.filter((p) => p.status !== "archived");
-  if (live[0] ?? exact[0]) return live[0] ?? exact[0] ?? null;
-  const part = projects2.filter((p) => baseName(p).toLowerCase().includes(q));
-  return part.length === 1 ? part[0] ?? null : null;
-}
-function pathForSlug(id) {
-  const want = id.toLowerCase();
-  const drive = /^([a-z])--/.exec(want)?.[1];
-  if (!drive) return null;
-  const walk = (dir4) => {
-    const own2 = slug(dir4).toLowerCase();
-    if (own2 === want) return dir4;
-    if (!want.startsWith(own2.endsWith("-") ? own2 : `${own2}-`)) return null;
-    let names;
-    try {
-      names = readdirSync2(dir4, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
-    } catch {
-      return null;
-    }
-    for (const name of names) {
-      const hit = walk(join4(dir4, name));
-      if (hit) return hit;
-    }
-    return null;
-  };
-  return walk(`${drive.toUpperCase()}:\\`);
-}
-
-// src/agents/antigravity.ts
-var config = () => join5(homedir4(), ".gemini", "config");
-var plugin = () => join5(config(), "plugins", "echo-memory");
-var isLink = () => lstatSync2(plugin(), { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
-var isClone = () => !isLink() && existsSync5(join5(plugin(), ".git"));
 var antigravity = {
   id: "antigravity",
   name: "Antigravity",
-  found: () => existsSync5(config()),
-  install: () => {
+  found: () => existsSync3(config()),
+  install: (root2) => {
     if (isClone()) return [];
-    if (isLink() && same(readlinkSync(plugin()), appDir())) return [];
-    return [{ path: plugin(), link: appDir() }];
+    const files = [...wanted(root2)].map(([name, text2]) => ({ path: join3(plugin(), name), text: text2 }));
+    const extra = present().filter((path) => !files.some((f) => f.path === path));
+    return [...files.flatMap((f) => putText(f.path, f.text)), ...dropIfPresent(extra)];
   },
-  remove: () => isLink() ? [{ path: plugin() }] : [],
+  remove: () => isClone() ? [] : dropIfPresent(present()),
   after: "Antigravity подхватит память в новом диалоге."
 };
 
 // src/agents/claude.ts
-import { existsSync as existsSync6 } from "node:fs";
-import { homedir as homedir5 } from "node:os";
-import { join as join6 } from "node:path";
+import { existsSync as existsSync4 } from "node:fs";
+import { homedir as homedir3 } from "node:os";
+import { join as join4 } from "node:path";
 var NAME = "echo-memory";
 var own = () => process.env.CLAUDE_CONFIG_DIR;
-var dir = () => own() || join6(homedir5(), ".claude");
-var settings = () => join6(dir(), "settings.json");
-var main = () => join6(own() || homedir5(), ".claude.json");
-var commands = () => join6(dir(), "commands", NAME);
+var dir = () => own() || join4(homedir3(), ".claude");
+var settings = () => join4(dir(), "settings.json");
+var main = () => join4(own() || homedir3(), ".claude.json");
+var commands = () => join4(dir(), "commands", NAME);
 var run = (event, timeout) => ({
   type: "command",
   command: `node "${script("hook.mjs")}" claude ${event}`,
@@ -538,30 +263,30 @@ var call = (name, event, extra = {}) => ({
   },
   timeout: 10
 });
-var file2 = { file: "${tool_input.file_path}", subagent: "${agent_id}" };
+var file = { file: "${tool_input.file_path}", subagent: "${agent_id}" };
 var hooks = () => ({
   SessionStart: { hooks: [run("SessionStart", 10)] },
   UserPromptSubmit: {
     hooks: [call("UserPromptSubmit", "prompt", { prompt: "${prompt}" })]
   },
-  PreToolUse: { matcher: "Read", hooks: [call("PreToolUse", "read", file2)] },
+  PreToolUse: { matcher: "Read", hooks: [call("PreToolUse", "read", file)] },
   PostToolUse: {
     matcher: "Edit|Write|MultiEdit|NotebookEdit",
-    hooks: [call("PostToolUse", "edit", file2)]
+    hooks: [call("PostToolUse", "edit", file)]
   },
   Stop: { hooks: [call("Stop", "stop", { transcript: "${transcript_path}" })] },
   PostCompact: { hooks: [run("PostCompact", 10)] },
   SessionEnd: { hooks: [run("SessionEnd", 10)] }
 });
-function setHooks(data, wanted) {
-  if (!data.hooks && !Object.keys(wanted).length) return;
+function setHooks(data, wanted2) {
+  if (!data.hooks && !Object.keys(wanted2).length) return;
   const all = obj(data, "hooks");
-  for (const event of /* @__PURE__ */ new Set([...Object.keys(all), ...Object.keys(wanted)])) {
+  for (const event of /* @__PURE__ */ new Set([...Object.keys(all), ...Object.keys(wanted2)])) {
     const groups = Array.isArray(all[event]) ? all[event] : [];
     const ours = (h) => h.type === "mcp_tool" ? h.server === NAME : isOurs(h.command);
     const list = (g) => Array.isArray(g.hooks) ? g.hooks : [];
     const mine = groups.filter((g) => list(g).some(ours));
-    const want = wanted[event];
+    const want = wanted2[event];
     if (want && mine.length === 1 && JSON.stringify(mine[0]) === JSON.stringify(want)) continue;
     if (!want && !mine.length) continue;
     const next = groups.flatMap((g) => {
@@ -578,7 +303,7 @@ function setHooks(data, wanted) {
 var claude = {
   id: "claude",
   name: "Claude Code",
-  found: () => existsSync6(dir()),
+  found: () => existsSync4(dir()),
   install: (root2) => [
     ...editJson(settings(), (data) => setHooks(data, hooks())),
     ...editJson(main(), (data) => {
@@ -588,7 +313,7 @@ var claude = {
         args: [script("server.mjs")]
       };
     }),
-    ...skills(root2).flatMap((s) => putText(join6(commands(), `${s.name}.md`), s.text))
+    ...skills(root2).flatMap((s) => putText(join4(commands(), `${s.name}.md`), s.text))
   ],
   remove: () => [
     ...editJson(settings(), (data) => setHooks(data, {})),
@@ -598,20 +323,20 @@ var claude = {
       delete servers[NAME];
       if (!Object.keys(servers).length) delete data.mcpServers;
     }),
-    ...dropIfPresent(["remember", "reflect", "tidy"].map((n) => join6(commands(), `${n}.md`)))
+    ...dropIfPresent(["remember", "reflect", "tidy"].map((n) => join4(commands(), `${n}.md`)))
   ],
   after: "Открытые сессии Claude подхватят память после перезапуска."
 };
 
 // src/agents/codex.ts
-import { existsSync as existsSync7 } from "node:fs";
-import { homedir as homedir6 } from "node:os";
-import { join as join7 } from "node:path";
+import { existsSync as existsSync5 } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { join as join5 } from "node:path";
 var NAME2 = "echo-memory";
 var CONTEXT_TOKENS = 6e3;
-var dir2 = () => process.env.CODEX_HOME || join7(homedir6(), ".codex");
-var config2 = () => join7(dir2(), "config.toml");
-var skill = (name) => join7(dir2(), "skills", `${NAME2}-${name}`, "SKILL.md");
+var dir2 = () => process.env.CODEX_HOME || join5(homedir4(), ".codex");
+var config2 = () => join5(dir2(), "config.toml");
+var skill = (name) => join5(dir2(), "skills", `${NAME2}-${name}`, "SKILL.md");
 var run2 = (event, extra = {}) => ({
   hooks: [
     {
@@ -668,9 +393,9 @@ function toml(table) {
 var codex = {
   id: "codex",
   name: "Codex",
-  found: () => existsSync7(dir2()),
+  found: () => existsSync5(dir2()),
   install: (root2) => [
-    ...editJson(join7(dir2(), "hooks.json"), (data) => setHooks(data, hooks2())),
+    ...editJson(join5(dir2(), "hooks.json"), (data) => setHooks(data, hooks2())),
     ...toml(
       [`[mcp_servers.${NAME2}]`, 'command = "node"', `args = ["${script("server.mjs")}"]`].join(
         "\n"
@@ -679,7 +404,7 @@ var codex = {
     ...skills(root2).flatMap((s) => putText(skill(s.name), s.text))
   ],
   remove: () => [
-    ...editJson(join7(dir2(), "hooks.json"), (data) => setHooks(data, {})),
+    ...editJson(join5(dir2(), "hooks.json"), (data) => setHooks(data, {})),
     ...toml(null),
     ...dropIfPresent(["remember", "reflect", "tidy"].map(skill))
   ],
@@ -687,22 +412,22 @@ var codex = {
 };
 
 // src/agents/opencode.ts
-import { existsSync as existsSync8 } from "node:fs";
-import { homedir as homedir7 } from "node:os";
-import { join as join8 } from "node:path";
+import { existsSync as existsSync6 } from "node:fs";
+import { homedir as homedir5 } from "node:os";
+import { join as join6 } from "node:path";
 import { pathToFileURL } from "node:url";
 var NAME3 = "echo-memory";
-var dir3 = () => join8(process.env.XDG_CONFIG_HOME || join8(homedir7(), ".config"), "opencode");
-var plugin2 = () => join8(dir3(), "plugins", NAME3, "index.ts");
-var commands2 = () => join8(dir3(), "commands", NAME3);
+var dir3 = () => join6(process.env.XDG_CONFIG_HOME || join6(homedir5(), ".config"), "opencode");
+var plugin2 = () => join6(dir3(), "plugins", NAME3, "index.ts");
+var commands2 = () => join6(dir3(), "commands", NAME3);
 function config3() {
-  const commented = join8(dir3(), "opencode.jsonc");
-  return existsSync8(commented) ? commented : join8(dir3(), "opencode.json");
+  const commented = join6(dir3(), "opencode.jsonc");
+  return existsSync6(commented) ? commented : join6(dir3(), "opencode.json");
 }
 var opencode = {
   id: "opencode",
   name: "OpenCode",
-  found: () => existsSync8(dir3()),
+  found: () => existsSync6(dir3()),
   install: (root2) => [
     ...editJson(config3(), (data) => {
       obj(obj(data, "mcp"), "servers")[NAME3] = {
@@ -715,7 +440,7 @@ var opencode = {
       `export { default } from '${pathToFileURL(script("opencode.mjs")).href}';
 `
     ),
-    ...skills(root2).flatMap((s) => putText(join8(commands2(), `${s.name}.md`), s.text))
+    ...skills(root2).flatMap((s) => putText(join6(commands2(), `${s.name}.md`), s.text))
   ],
   remove: () => [
     ...editJson(config3(), (data) => {
@@ -728,11 +453,269 @@ var opencode = {
     }),
     ...dropIfPresent([
       plugin2(),
-      ...["remember", "reflect", "tidy"].map((n) => join8(commands2(), `${n}.md`))
+      ...["remember", "reflect", "tidy"].map((n) => join6(commands2(), `${n}.md`))
     ])
   ],
   after: "Перезапусти OpenCode: opencode service restart."
 };
+
+// src/core/registry.ts
+import { existsSync as existsSync8, readdirSync as readdirSync3 } from "node:fs";
+import { homedir as homedir7 } from "node:os";
+import { basename as basename2, dirname as dirname4, join as join8, relative, resolve as resolve2, sep } from "node:path";
+
+// src/core/git.ts
+import { spawnSync } from "node:child_process";
+import { existsSync as existsSync7, readFileSync as readFileSync2, statSync as statSync2 } from "node:fs";
+import { homedir as homedir6 } from "node:os";
+import { dirname as dirname3, isAbsolute, join as join7, resolve } from "node:path";
+function commonDir(gitFile, dir4) {
+  const match = /^gitdir:\s*(.+)$/m.exec(readFileSync2(gitFile, "utf8"));
+  if (!match?.[1]) return null;
+  const gitdir = resolve(dir4, match[1].trim());
+  const common = readText(join7(gitdir, "commondir"))?.trim();
+  if (!common) return gitdir;
+  return isAbsolute(common) ? common : resolve(gitdir, common);
+}
+function hasCommit(gitDir) {
+  const head = readText(join7(gitDir, "HEAD"))?.trim() ?? "";
+  const ref = /^ref:\s*(.+)$/.exec(head)?.[1];
+  if (!ref) return /^[0-9a-f]{40}/.test(head);
+  if (existsSync7(join7(gitDir, ref))) return true;
+  return readText(join7(gitDir, "packed-refs"))?.includes(` ${ref}`) ?? false;
+}
+function gitRoot(cwd) {
+  const user = homedir6().toLowerCase();
+  let dir4 = resolve(cwd);
+  for (; ; ) {
+    if (`${user}\\`.startsWith(`${dir4.toLowerCase().replace(/\\$/, "")}\\`)) return null;
+    const git2 = join7(dir4, ".git");
+    const stat = statSync2(git2, { throwIfNoEntry: false });
+    if (stat?.isFile()) {
+      const common = commonDir(git2, dir4);
+      return common && /[\\/]\.git$/.test(common) ? dirname3(common) : dir4;
+    }
+    if (stat && hasCommit(git2)) return dir4;
+    const parent = dirname3(dir4);
+    if (parent === dir4) return null;
+    dir4 = parent;
+  }
+}
+function normalizeRemote(url) {
+  return url.trim().replace(/^[a-z+]+:\/\//i, "").replace(/^[^@/]+@/, "").replace(":", "/").replace(/\/+$/, "").replace(/\.git$/i, "").toLowerCase();
+}
+function remoteOf(root2) {
+  const git2 = join7(root2, ".git");
+  const stat = statSync2(git2, { throwIfNoEntry: false });
+  if (!stat) return null;
+  const dir4 = stat.isFile() ? commonDir(git2, root2) : git2;
+  const config4 = dir4 ? readText(join7(dir4, "config")) : null;
+  const section = /\[remote "origin"\]([^[]*)/.exec(config4 ?? "")?.[1];
+  const url = /^\s*url\s*=\s*(.+)$/m.exec(section ?? "")?.[1];
+  return url ? normalizeRemote(url) : null;
+}
+function firstCommit(root2) {
+  const res = spawnSync("git", ["-C", root2, "rev-list", "--max-parents=0", "HEAD"], {
+    encoding: "utf8",
+    timeout: 3e3,
+    windowsHide: true
+  });
+  return res.status === 0 ? (res.stdout.trim().split("\n").at(-1) ?? null) || null : null;
+}
+
+// src/core/registry.ts
+var file2 = () => join8(home(), "projects.json");
+var key = (path) => resolve2(path).toLowerCase();
+var same = (a, b) => key(a) === key(b);
+var inside = (parent, child) => key(child).startsWith(key(parent).replace(/[\\/]$/, "") + sep);
+var slug = (path) => path.replace(/[^A-Za-z0-9]/g, "-");
+var memoryDir = (id) => join8(home(), id, "memory");
+function loadProjects() {
+  return readJson(file2())?.projects ?? [];
+}
+function changeProjects(change) {
+  return withLock("registry", () => {
+    const projects2 = loadProjects();
+    const result = change(projects2);
+    projects2.sort((a, b) => a.id.localeCompare(b.id));
+    writeAtomic(file2(), `${JSON.stringify({ version: 1, projects: projects2 }, null, 2)}
+`);
+    return result;
+  });
+}
+var alive = (p) => p.path !== null && existsSync8(p.path);
+function folders() {
+  try {
+    return readdirSync3(home(), { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith(".")).map((d) => d.name);
+  } catch {
+    return [];
+  }
+}
+function recordCount(id) {
+  try {
+    return readdirSync3(memoryDir(id)).filter((n) => n.endsWith(".md") && n !== "MEMORY.md").length;
+  } catch {
+    return 0;
+  }
+}
+var baseName = (p) => p.name ?? (p.path ? basename2(p.path) || p.path : p.id);
+function label(project, projects2) {
+  const name = baseName(project);
+  const twins = projects2.filter((p) => baseName(p).toLowerCase() === name.toLowerCase());
+  if (twins.length < 2) return name;
+  return project.path ? `${basename2(dirname4(project.path))}/${name}` : project.id;
+}
+var CODE = [
+  ".git",
+  "package.json",
+  "Cargo.toml",
+  "pyproject.toml",
+  "go.mod",
+  "build.gradle",
+  "build.gradle.kts",
+  "manifest.json"
+];
+var OWN = [...CODE, "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".agents", ".claude"];
+var has = (dir4, names) => names.some((n) => existsSync8(join8(dir4, n)));
+function isGroup(dir4, projects2) {
+  if (has(dir4, CODE)) return false;
+  if (projects2.some((p) => p.path && inside(dir4, p.path))) return true;
+  try {
+    return readdirSync3(dir4, { withFileTypes: true }).some(
+      (d) => d.isDirectory() && d.name !== "node_modules" && has(join8(dir4, d.name), OWN)
+    );
+  } catch {
+    return false;
+  }
+}
+function projectPath(cwd, projects2) {
+  const git2 = gitRoot(cwd);
+  if (git2) return git2;
+  const near = projects2.filter((p) => p.path && (same(p.path, cwd) || inside(p.path, cwd))).sort((a, b) => (b.path?.length ?? 0) - (a.path?.length ?? 0))[0];
+  if (!near?.path) return resolve2(cwd);
+  if (same(near.path, homedir7())) return resolve2(cwd);
+  if (same(near.path, cwd) || !isGroup(near.path, projects2)) return near.path;
+  let path = near.path;
+  for (const part of relative(near.path, resolve2(cwd)).split(sep)) {
+    path = join8(path, part);
+    if (!isGroup(path, projects2)) break;
+  }
+  return path;
+}
+function freeId(path, projects2) {
+  const base = slug(path);
+  const taken = new Set(projects2.map((p) => p.id.toLowerCase()));
+  let id = base;
+  for (let n = 2; taken.has(id.toLowerCase()); n += 1) id = `${base}-${n}`;
+  return id;
+}
+function relatives(path, projects2) {
+  const remote = remoteOf(path);
+  const root2 = existsSync8(join8(path, ".git")) ? firstCommit(path) : null;
+  const kin = projects2.filter(
+    (p) => remote && p.remote === remote || root2 && p.root === root2 && !(remote && p.remote)
+  );
+  const cousins = projects2.filter((p) => root2 && p.root === root2 && !kin.includes(p));
+  return { remote, root: root2, kin, cousins };
+}
+function locate(cwd) {
+  const projects2 = loadProjects();
+  const path = projectPath(cwd, projects2);
+  const place = (p, extra = {}) => ({
+    id: p.id,
+    path,
+    dir: memoryDir(p.id),
+    project: p,
+    ...extra
+  });
+  const known = projects2.find((p) => p.path && same(p.path, path));
+  if (known) return place(known);
+  const plain = slug(path).toLowerCase();
+  const folder = folders().find((f) => f.toLowerCase() === plain);
+  if (folder && !projects2.some((p) => p.id.toLowerCase() === plain)) {
+    const entry = describe({ id: folder, path });
+    changeProjects((all) => all.push(entry));
+    return place(entry);
+  }
+  const { kin, cousins } = relatives(path, projects2);
+  const gone = kin.filter((p) => !alive(p));
+  const moved = gone.length === 1 ? gone[0] : void 0;
+  if (moved && !kin.some(alive)) {
+    return place(rebind(moved.id, path));
+  }
+  const id = freeId(path, projects2);
+  const copyOf = kin.find(alive);
+  const maybe = [...gone, ...cousins.filter((p) => !alive(p))][0];
+  return {
+    id,
+    path,
+    dir: memoryDir(id),
+    project: null,
+    ...copyOf ? { copyOf } : maybe ? { maybe } : {}
+  };
+}
+function describe(project) {
+  if (!project.path || !existsSync8(join8(project.path, ".git"))) return project;
+  return { ...project, remote: remoteOf(project.path), root: firstCommit(project.path) };
+}
+function rebind(id, path) {
+  return changeProjects((all) => {
+    const entry = all.find((p) => p.id === id);
+    if (!entry) throw new Error(`в реестре нет проекта ${id}`);
+    const old = entry.path;
+    if (old && !same(old, path)) entry.aliases = [.../* @__PURE__ */ new Set([...entry.aliases ?? [], old])];
+    entry.path = path;
+    delete entry.status;
+    delete entry.name;
+    Object.assign(entry, describe(entry));
+    return entry;
+  });
+}
+function neighbours(place, projects2 = loadProjects()) {
+  const others = projects2.filter((p) => p.path && p.id !== place.id && p.status !== "archived");
+  const up = others.filter((p) => p.path && inside(p.path, place.path)).sort((a, b) => (b.path?.length ?? 0) - (a.path?.length ?? 0));
+  const down = others.filter((p) => p.path && inside(place.path, p.path));
+  return { up, down };
+}
+function findProject(query, projects2 = loadProjects()) {
+  const q = query.trim().toLowerCase();
+  if (!q) return null;
+  const names = (p) => [
+    p.id,
+    label(p, projects2),
+    baseName(p),
+    p.path ?? "",
+    ...p.aliases ?? [],
+    ...(p.aliases ?? []).map((a) => basename2(a))
+  ];
+  const exact = projects2.filter((p) => names(p).some((n) => n.toLowerCase() === q));
+  const live = exact.filter((p) => p.status !== "archived");
+  if (live[0] ?? exact[0]) return live[0] ?? exact[0] ?? null;
+  const part = projects2.filter((p) => baseName(p).toLowerCase().includes(q));
+  return part.length === 1 ? part[0] ?? null : null;
+}
+function pathForSlug(id) {
+  const want = id.toLowerCase();
+  const drive = /^([a-z])--/.exec(want)?.[1];
+  if (!drive) return null;
+  const walk = (dir4) => {
+    const own2 = slug(dir4).toLowerCase();
+    if (own2 === want) return dir4;
+    if (!want.startsWith(own2.endsWith("-") ? own2 : `${own2}-`)) return null;
+    let names;
+    try {
+      names = readdirSync3(dir4, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+    } catch {
+      return null;
+    }
+    for (const name of names) {
+      const hit = walk(join8(dir4, name));
+      if (hit) return hit;
+    }
+    return null;
+  };
+  return walk(`${drive.toUpperCase()}:\\`);
+}
 
 // src/app.ts
 var AGENTS = [claude, antigravity, opencode, codex];
@@ -749,17 +732,17 @@ var root = fileURLToPath(new URL("..", import.meta.url));
 var versionOf = (dir4) => readJson(join9(dir4, "plugin.json"))?.version ?? null;
 function plan(ids, kind) {
   const known = installed().agents;
-  const wanted = AGENTS.filter(
+  const wanted2 = AGENTS.filter(
     (a) => ids.length ? ids.includes(a.id) : kind === "install" ? a.found() : known.includes(a.id)
   );
-  return wanted.map((agent) => {
+  return wanted2.map((agent) => {
     try {
       return { agent, changes: kind === "install" ? agent.install(root) : agent.remove() };
     } catch (error) {
       return {
         agent,
         changes: [],
-        error: error instanceof Error ? error.message : String(error)
+        error: reason(error)
       };
     }
   });
@@ -772,34 +755,43 @@ function copyProgram() {
     const to = join9(appDir(), part);
     cpSync2(from, to, { recursive: true, force: true });
     if (part === "dist" || part === "skills") {
-      for (const name of readdirSync3(to)) {
+      for (const name of readdirSync4(to)) {
         if (!existsSync9(join9(from, name))) rmSync3(join9(to, name), { recursive: true });
       }
     }
   }
 }
 var stamp = () => (/* @__PURE__ */ new Date()).toISOString().slice(0, 19).replace(/[:T]/g, "-");
+var reason = (error) => error instanceof Error ? error.message : String(error);
+function each(steps, run3) {
+  for (const step of steps) {
+    if (step.error) continue;
+    try {
+      run3(step);
+    } catch (error) {
+      step.error = reason(error);
+    }
+  }
+}
 function connect(steps) {
   const backup2 = join9(stateDir(), "configs", stamp());
-  for (const { agent, changes, error } of steps) {
-    if (error) continue;
+  each(steps, ({ agent, changes }) => {
     const created = apply(changes, backup2);
     const now = installed();
     saveInstalled({
       agents: [.../* @__PURE__ */ new Set([...now.agents, agent.id])],
       created: [.../* @__PURE__ */ new Set([...now.created, ...created])]
     });
-  }
+  });
   return backup2;
 }
 function disconnect(steps) {
   const backup2 = join9(stateDir(), "configs", stamp());
-  for (const { agent, changes, error } of steps) {
-    if (error) continue;
+  each(steps, ({ agent, changes }) => {
     apply(changes, backup2);
     const now2 = installed();
     saveInstalled({ ...now2, agents: now2.agents.filter((id) => id !== agent.id) });
-  }
+  });
   const now = installed();
   if (!now.agents.length) {
     dropEmpty(now.created);
@@ -854,8 +846,8 @@ function git(...args2) {
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }
   });
   if (res.status !== 0) {
-    const reason = (res.stderr || res.error?.message || "").trim();
-    throw new Error(`git ${args2[0]}: ${reason.replace(/\/\/[^@/\s]+@/g, "//")}`);
+    const reason2 = (res.stderr || res.error?.message || "").trim();
+    throw new Error(`git ${args2[0]}: ${reason2.replace(/\/\/[^@/\s]+@/g, "//")}`);
   }
   return res.stdout.trimEnd();
 }
@@ -901,7 +893,7 @@ function backup(now = Date.now()) {
 }
 
 // src/core/records.ts
-import { readdirSync as readdirSync4, readFileSync as readFileSync3, statSync as statSync3 } from "node:fs";
+import { readdirSync as readdirSync5, readFileSync as readFileSync3, statSync as statSync3 } from "node:fs";
 import { join as join11 } from "node:path";
 
 // src/core/frontmatter.ts
@@ -985,7 +977,7 @@ function field(fields, key2) {
 // src/core/records.ts
 function recordNames(dir4) {
   try {
-    return readdirSync4(dir4).filter((n) => n.endsWith(".md") && n !== "MEMORY.md").sort();
+    return readdirSync5(dir4).filter((n) => n.endsWith(".md") && n !== "MEMORY.md").sort();
   } catch {
     return [];
   }
@@ -1031,7 +1023,7 @@ function nextStep(body) {
 }
 function noteNames(dir4) {
   try {
-    return readdirSync4(join11(dir4, "sessions")).filter((n) => n.endsWith(".md"));
+    return readdirSync5(join11(dir4, "sessions")).filter((n) => n.endsWith(".md"));
   } catch {
     return [];
   }
@@ -1081,7 +1073,7 @@ function scan() {
 }
 
 // src/core/search.ts
-import { readdirSync as readdirSync5, readFileSync as readFileSync4, statSync as statSync4 } from "node:fs";
+import { readdirSync as readdirSync6, readFileSync as readFileSync4, statSync as statSync4 } from "node:fs";
 import { join as join12 } from "node:path";
 
 // src/core/stem.ts
@@ -1209,7 +1201,7 @@ function docsOf(id) {
   for (const sub of ["", "sessions/"]) {
     let names;
     try {
-      names = readdirSync5(join12(dir4, sub));
+      names = readdirSync6(join12(dir4, sub));
     } catch {
       continue;
     }
@@ -1599,6 +1591,13 @@ ${agent.name}`);
     for (const change of changes) say(`  ${describeChange(change)}`);
   }
 }
+function report(steps) {
+  for (const { agent, error } of steps) {
+    if (!error) continue;
+    say(`⚠ ${agent.name}: ${error}`);
+    process.exitCode = 1;
+  }
+}
 async function install() {
   const steps = plan(pick(), "install");
   if (!steps.length) throw new Error("не нашлось ни одного из поддерживаемых агентов");
@@ -1614,7 +1613,7 @@ async function install() {
   if (existsSync12(saved)) say(`Прежние настройки: ${saved}`);
   for (const { agent, error } of steps) if (agent.after && !error) say(`• ${agent.after}`);
   say(`Проверить: ${cliCommand()} doctor`);
-  if (steps.some((s) => s.error)) process.exitCode = 1;
+  report(steps);
 }
 async function uninstall() {
   const steps = plan(pick(), "remove");
@@ -1624,6 +1623,7 @@ async function uninstall() {
   disconnect(steps);
   say(`
 Готово. Память осталась в ${home()}`);
+  report(steps);
 }
 function need(query) {
   const project = query ? findProject(query) : null;
