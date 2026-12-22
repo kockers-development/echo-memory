@@ -35,6 +35,29 @@ describe('папка проекта', () => {
     expect(locate(group).path).toBe(group);
   });
 
+  it('проект в незнакомой группе не попадает в память группы', () => {
+    register(locate(folder('all')));
+    put(join(folder('all', 'apps', 'one'), 'package.json'), '{}');
+    register(locate(repo(folder('all', 'apps', 'one'))));
+    put(join(folder('all', 'tweaks', 'old'), 'package.json'), '{}');
+    expect(locate(folder('all', 'tweaks', 'new', 'src')).path).toBe(
+      join(box, 'all', 'tweaks', 'new'),
+    );
+    expect(locate(join(box, 'all', 'tweaks')).path).toBe(join(box, 'all', 'tweaks'));
+  });
+
+  it('домашняя папка — не группа: у папки внутри своя память', () => {
+    const before = process.env.USERPROFILE;
+    process.env.USERPROFILE = folder('home');
+    try {
+      register(locate(join(box, 'home')));
+      const deep = folder('home', 'Downloads', 'thing');
+      expect(locate(deep).path).toBe(deep);
+    } finally {
+      process.env.USERPROFILE = before;
+    }
+  });
+
   it('папка с файлами проекта не становится группой из-за вложенной памяти', () => {
     const app = folder('app');
     put(join(app, 'package.json'), '{}');

@@ -230,11 +230,12 @@ import { fileURLToPath } from "node:url";
 
 // src/agents/antigravity.ts
 import { existsSync as existsSync5, lstatSync as lstatSync2, readlinkSync } from "node:fs";
-import { homedir as homedir3 } from "node:os";
+import { homedir as homedir4 } from "node:os";
 import { join as join5 } from "node:path";
 
 // src/core/registry.ts
 import { existsSync as existsSync4, readdirSync as readdirSync2 } from "node:fs";
+import { homedir as homedir3 } from "node:os";
 import { basename as basename2, dirname as dirname4, join as join4, relative, resolve as resolve2, sep } from "node:path";
 
 // src/core/git.ts
@@ -348,7 +349,7 @@ var CODE = [
   "build.gradle.kts",
   "manifest.json"
 ];
-var OWN = [...CODE, "AGENTS.md", "CLAUDE.md", "GEMINI.md"];
+var OWN = [...CODE, "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".agents", ".claude"];
 var has = (dir4, names) => names.some((n) => existsSync4(join4(dir4, n)));
 function isGroup(dir4, projects2) {
   if (has(dir4, CODE)) return false;
@@ -366,8 +367,14 @@ function projectPath(cwd, projects2) {
   if (git2) return git2;
   const near = projects2.filter((p) => p.path && (same(p.path, cwd) || inside(p.path, cwd))).sort((a, b) => (b.path?.length ?? 0) - (a.path?.length ?? 0))[0];
   if (!near?.path) return resolve2(cwd);
+  if (same(near.path, homedir3())) return resolve2(cwd);
   if (same(near.path, cwd) || !isGroup(near.path, projects2)) return near.path;
-  return join4(near.path, relative(near.path, resolve2(cwd)).split(sep)[0] ?? "");
+  let path = near.path;
+  for (const part of relative(near.path, resolve2(cwd)).split(sep)) {
+    path = join4(path, part);
+    if (!isGroup(path, projects2)) break;
+  }
+  return path;
 }
 function freeId(path, projects2) {
   const base = slug(path);
@@ -485,7 +492,7 @@ function pathForSlug(id) {
 }
 
 // src/agents/antigravity.ts
-var config = () => join5(homedir3(), ".gemini", "config");
+var config = () => join5(homedir4(), ".gemini", "config");
 var plugin = () => join5(config(), "plugins", "echo-memory");
 var isLink = () => lstatSync2(plugin(), { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
 var isClone = () => !isLink() && existsSync5(join5(plugin(), ".git"));
@@ -504,13 +511,13 @@ var antigravity = {
 
 // src/agents/claude.ts
 import { existsSync as existsSync6 } from "node:fs";
-import { homedir as homedir4 } from "node:os";
+import { homedir as homedir5 } from "node:os";
 import { join as join6 } from "node:path";
 var NAME = "echo-memory";
 var own = () => process.env.CLAUDE_CONFIG_DIR;
-var dir = () => own() || join6(homedir4(), ".claude");
+var dir = () => own() || join6(homedir5(), ".claude");
 var settings = () => join6(dir(), "settings.json");
-var main = () => join6(own() || homedir4(), ".claude.json");
+var main = () => join6(own() || homedir5(), ".claude.json");
 var commands = () => join6(dir(), "commands", NAME);
 var run = (event, timeout) => ({
   type: "command",
@@ -598,11 +605,11 @@ var claude = {
 
 // src/agents/codex.ts
 import { existsSync as existsSync7 } from "node:fs";
-import { homedir as homedir5 } from "node:os";
+import { homedir as homedir6 } from "node:os";
 import { join as join7 } from "node:path";
 var NAME2 = "echo-memory";
 var CONTEXT_TOKENS = 6e3;
-var dir2 = () => process.env.CODEX_HOME || join7(homedir5(), ".codex");
+var dir2 = () => process.env.CODEX_HOME || join7(homedir6(), ".codex");
 var config2 = () => join7(dir2(), "config.toml");
 var skill = (name) => join7(dir2(), "skills", `${NAME2}-${name}`, "SKILL.md");
 var run2 = (event, extra = {}) => ({
@@ -681,11 +688,11 @@ var codex = {
 
 // src/agents/opencode.ts
 import { existsSync as existsSync8 } from "node:fs";
-import { homedir as homedir6 } from "node:os";
+import { homedir as homedir7 } from "node:os";
 import { join as join8 } from "node:path";
 import { pathToFileURL } from "node:url";
 var NAME3 = "echo-memory";
-var dir3 = () => join8(process.env.XDG_CONFIG_HOME || join8(homedir6(), ".config"), "opencode");
+var dir3 = () => join8(process.env.XDG_CONFIG_HOME || join8(homedir7(), ".config"), "opencode");
 var plugin2 = () => join8(dir3(), "plugins", NAME3, "index.ts");
 var commands2 = () => join8(dir3(), "commands", NAME3);
 function config3() {

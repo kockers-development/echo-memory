@@ -385,6 +385,7 @@ function withSessions(index, notes) {
 
 // src/core/registry.ts
 import { existsSync as existsSync4, readdirSync as readdirSync2 } from "node:fs";
+import { homedir as homedir3 } from "node:os";
 import { basename, dirname as dirname3, join as join5, relative, resolve as resolve2, sep } from "node:path";
 
 // src/core/git.ts
@@ -498,7 +499,7 @@ var CODE = [
   "build.gradle.kts",
   "manifest.json"
 ];
-var OWN = [...CODE, "AGENTS.md", "CLAUDE.md", "GEMINI.md"];
+var OWN = [...CODE, "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".agents", ".claude"];
 var has = (dir2, names) => names.some((n) => existsSync4(join5(dir2, n)));
 function isGroup(dir2, projects) {
   if (has(dir2, CODE)) return false;
@@ -516,8 +517,14 @@ function projectPath(cwd, projects) {
   if (git) return git;
   const near = projects.filter((p) => p.path && (same(p.path, cwd) || inside(p.path, cwd))).sort((a, b) => (b.path?.length ?? 0) - (a.path?.length ?? 0))[0];
   if (!near?.path) return resolve2(cwd);
+  if (same(near.path, homedir3())) return resolve2(cwd);
   if (same(near.path, cwd) || !isGroup(near.path, projects)) return near.path;
-  return join5(near.path, relative(near.path, resolve2(cwd)).split(sep)[0] ?? "");
+  let path = near.path;
+  for (const part of relative(near.path, resolve2(cwd)).split(sep)) {
+    path = join5(path, part);
+    if (!isGroup(path, projects)) break;
+  }
+  return path;
 }
 function freeId(path, projects) {
   const base = slug(path);

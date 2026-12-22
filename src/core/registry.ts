@@ -1,4 +1,5 @@
 import { existsSync, readdirSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { home, readJson, withLock, writeAtomic } from './files.ts';
 import { firstCommit, gitRoot, remoteOf } from './git.ts';
@@ -84,7 +85,7 @@ const CODE = [
   'build.gradle.kts',
   'manifest.json',
 ];
-const OWN = [...CODE, 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md'];
+const OWN = [...CODE, 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.agents', '.claude'];
 const has = (dir: string, names: string[]) => names.some((n) => existsSync(join(dir, n)));
 
 function isGroup(dir: string, projects: Project[]): boolean {
@@ -106,8 +107,14 @@ function projectPath(cwd: string, projects: Project[]): string {
     .filter((p) => p.path && (same(p.path, cwd) || inside(p.path, cwd)))
     .sort((a, b) => (b.path?.length ?? 0) - (a.path?.length ?? 0))[0];
   if (!near?.path) return resolve(cwd);
+  if (same(near.path, homedir())) return resolve(cwd);
   if (same(near.path, cwd) || !isGroup(near.path, projects)) return near.path;
-  return join(near.path, relative(near.path, resolve(cwd)).split(sep)[0] ?? '');
+  let path = near.path;
+  for (const part of relative(near.path, resolve(cwd)).split(sep)) {
+    path = join(path, part);
+    if (!isGroup(path, projects)) break;
+  }
+  return path;
 }
 
 function freeId(path: string, projects: Project[]): string {
