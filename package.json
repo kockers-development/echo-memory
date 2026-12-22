@@ -11,6 +11,14 @@
   "bin": {
     "echo-memory": "./dist/cli.mjs"
   },
+  "files": [
+    "dist",
+    "skills",
+    "assets",
+    "plugin.json",
+    "hooks.json",
+    "mcp_config.json"
+  ],
   "scripts": {
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",

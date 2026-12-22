@@ -863,12 +863,12 @@ function setRemote(url) {
   if (!existsSync10(join10(home(), ".git"))) git("init", "-q", "-b", "main");
   const ignore = join10(home(), ".gitignore");
   if (!existsSync10(ignore)) writeAtomic(ignore, IGNORE);
+  scrubFiles(git("ls-files", "-z").split("\0"));
   const known = git("remote").split("\n").includes("origin");
   git("remote", known ? "set-url" : "add", "origin", url);
 }
-function scrubChanged() {
-  const changed = git("status", "--porcelain", "-uall", "-z").split("\0").map((l) => l.slice(3)).filter((f) => f.endsWith(".md"));
-  for (const name of changed) {
+function scrubFiles(names) {
+  for (const name of names.filter((f) => f.endsWith(".md"))) {
     const path = join10(home(), name);
     const text2 = readText(path);
     if (text2 === null) continue;
@@ -882,7 +882,8 @@ function backup(now = Date.now()) {
     const write = (next) => writeAtomic(file3(), JSON.stringify(next));
     write({ ...before, tried: now });
     try {
-      scrubChanged();
+      const changed = git("status", "--porcelain", "-uall", "-z").split("\0");
+      scrubFiles(changed.map((l) => l.slice(3)));
       git("add", "-A");
       const dirty = git("status", "--porcelain") !== "";
       if (dirty) git("commit", "-q", "-m", `memory: ${new Date(now).toISOString().slice(0, 10)}`);
