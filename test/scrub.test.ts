@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { scrub } from '../src/core/scrub.ts';
+import { scrub, scrubTurn } from '../src/core/scrub.ts';
 
 const fake = (...parts: string[]) => parts.join('');
 
@@ -34,4 +34,46 @@ it('обычный текст не трогает', () => {
   ]) {
     expect(scrub(text)).toBe(text);
   }
+});
+
+const value = fake('Fake', 'Value', '1234567890abcdef');
+
+it.each([
+  `AWS_SECRET_ACCESS_KEY=${value}`,
+  `SECRET_KEY=${value}`,
+  `secretKey: "${value}"`,
+  `DB_PASS=${value}`,
+  `PASSWORD_PROD=${value}`,
+  `Authorization: Bearer ${value}`,
+  `curl -H 'authorization: basic ${value}'`,
+  `redis://:${value}@host:6379`,
+  `db://root:pp@${value}@host`,
+  `password: "my long ${value}"`,
+  fake('glpat-', value),
+  fake('npm_', value, value),
+  fake('sk_live_', value),
+  fake('GOCSPX-', value),
+  fake('123456789', ':AAF', value, 'abcdefg'),
+  fake('-----BEGIN ', 'PRIVATE KEY-----\n', `${value}${value}\n${value}`),
+])('не пропускает %s', (text) => {
+  expect(scrub(text)).not.toContain(value);
+  expect(scrub(scrub(text))).toBe(scrub(text));
+});
+
+it('обычные слова рядом с ключами остаются', () => {
+  for (const text of [
+    'tokens: 8000, max_tokens: 25000, tests pass: 1232, compass: north1',
+    'Bearer authentication, secretsManager: SecretsManager',
+    'Хук шлёт `<system-reminder>` до ответа.\n\nРешение.\n\nЗакрывает `</system-reminder>`.',
+  ]) {
+    expect(scrub(text)).toBe(text);
+  }
+  expect(scrubTurn('а <system-reminder>служебное</system-reminder>б')).toBe('а б');
+});
+
+it('длинная строка из дефисов не тормозит', () => {
+  const from = performance.now();
+  scrub('-'.repeat(200_000));
+  scrub('a-'.repeat(100_000));
+  expect(performance.now() - from).toBeLessThan(1500);
 });

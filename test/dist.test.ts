@@ -1,9 +1,11 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, expect, it } from 'vitest';
+import { loadProjects } from '../src/core/registry.ts';
+import { shortId } from '../src/core/state.ts';
 import { box, folder, mem, memoryOf, put, record, sandbox } from './helpers.ts';
 
 sandbox();
@@ -127,7 +129,9 @@ it('Codex: старт, правка через патч и просьба об �
   expect(start.out.hookSpecificOutput.additionalContext).toContain('- a: Главное');
   const patch = '*** Begin Patch\n*** Update File: src/a.ts\n@@\n+1\n*** End Patch';
   const edit = hook('codex', 'PostToolUse', { ...base, tool_input: { command: patch } });
-  expect(edit.out.hookSpecificOutput.additionalContext).toContain('session.id "01a29dc8"');
+  expect(edit.out.hookSpecificOutput.additionalContext).toContain(
+    `session.id "${shortId(base.session_id)}"`,
+  );
   hook('codex', 'SessionEnd', { ...base, reason: 'other' });
   const [note] = readdirSync(join(memoryOf(app), 'sessions'));
   const text = readFileSync(join(memoryOf(app), 'sessions', note ?? ''), 'utf8');
@@ -152,4 +156,56 @@ it('сводка при сжатии приходит через хук', () => 
   const app = folder('app');
   hook('claude', 'PostCompact', { session_id: '88888888-f', cwd: app, compact_summary: 'Суть' });
   expect(readdirSync(join(memoryOf(app), 'sessions'))).toHaveLength(1);
+});
+
+it('записи строкой JSON и выдуманный id сессии', async () => {
+  const [one, two] = [folder('one'), folder('two')];
+  const session = { id: 'session-1', title: 'Итог', done: 'Первый', next: '—' };
+  const records = JSON.stringify([{ name: 'a', title: 'А', body: 'б', kind: 'gotcha' }]);
+  await connect(one);
+  expect((await call('memory_save', { session, records })).text).toContain('Новая запись: one:a');
+  await call('memory_save', { session: { ...session, done: 'Первый и дальше' } });
+  await client?.close();
+  await connect(two);
+  await call('memory_save', { session: { ...session, done: 'Второй' } });
+  expect((await call('memory_save', { records: 'не массив' })).text).toContain('массив');
+  for (const [path, done] of [
+    [one, 'Первый и дальше'],
+    [two, 'Второй'],
+  ] as const) {
+    const dir = join(memoryOf(path), 'sessions');
+    const names = readdirSync(dir);
+    expect(names).toHaveLength(1);
+    expect(readFileSync(join(dir, names[0] ?? ''), 'utf8')).toContain(done);
+  }
+});
+
+it('хук отвечает, даже если агент не закрыл ввод', async () => {
+  const app = folder('app');
+  record(app, 'a', { description: 'Главное' });
+  const child = spawn(process.execPath, [dist('hook.mjs'), 'claude', 'SessionStart'], {
+    env: { ...process.env, ECHO_MEMORY_HOME: mem },
+  });
+  let out = '';
+  child.stdout.on('data', (chunk) => {
+    out += chunk;
+  });
+  child.stdin.write(JSON.stringify({ session_id: '99999999', cwd: app }));
+  expect(await new Promise((resolve) => child.on('exit', resolve))).toBe(0);
+  expect(out).toContain('Главное');
+});
+
+it('одновременные старты заводят один проект', async () => {
+  const app = folder('app');
+  record(app, 'a');
+  const starts = [1, 2, 3, 4, 5, 6].map((n) => {
+    const child = spawn(process.execPath, [dist('hook.mjs'), 'claude', 'SessionStart'], {
+      env: { ...process.env, ECHO_MEMORY_HOME: mem },
+      stdio: ['pipe', 'ignore', 'ignore'],
+    });
+    child.stdin.end(JSON.stringify({ session_id: `9999999${n}`, cwd: app }));
+    return new Promise((resolve) => child.on('exit', resolve));
+  });
+  await Promise.all(starts);
+  expect(loadProjects()).toHaveLength(1);
 });

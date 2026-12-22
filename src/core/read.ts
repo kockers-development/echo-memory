@@ -28,7 +28,15 @@ export function readIds(ids: string[], own: string | null): string {
       .slice(at + 1)
       .replace(/\\/g, '/')
       .replace(/\.md$/, '');
-    const project = at > 0 ? findProject(raw.slice(0, at), projects)?.id : own;
+    let project = own;
+    if (at > 0) {
+      try {
+        project = findProject(raw.slice(0, at), projects)?.id ?? null;
+      } catch (error) {
+        out.push(`# ${raw}\n${error instanceof Error ? error.message : error}`);
+        continue;
+      }
+    }
     let found = project ? open(project, ref, raw) : null;
     if (!found && at < 0) {
       const all = projects.flatMap((p) => open(p.id, ref, `${label(p, projects)}:${ref}`) ?? []);

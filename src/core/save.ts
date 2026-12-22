@@ -1,8 +1,8 @@
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { readText, stateDir, withLock, writeAtomic } from './files.ts';
 import { type Fields, field, parse, stringify } from './frontmatter.ts';
 import { refreshIndex, writeNote } from './notes.ts';
-import { readRecords, withRecord } from './records.ts';
+import { readRecords, recordNames, withRecord } from './records.ts';
 import {
   findProject,
   inside,
@@ -45,20 +45,30 @@ export interface RecordInput {
   pinned?: boolean;
 }
 
-export function recordName(raw: string): string {
-  const name = raw
+const plainName = (raw: string) =>
+  raw
     .trim()
     .replace(/\.md$/i, '')
     .toLowerCase()
     .replace(/[^a-z0-9а-яё]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 80);
+
+export function recordName(raw: string): string {
+  const name = plainName(raw);
   if (!name) throw new Error(`у записи нет имени: «${raw}»`);
   return RESERVED.test(name) ? `${name}-record` : name;
 }
 
+function fileName(dir: string, raw: string): string {
+  const name = recordName(raw);
+  const given = raw.trim().replace(/\.md$/i, '');
+  const names = recordNames(dir).map((file) => file.slice(0, -3));
+  return names.find((n) => n === given) ?? names.find((n) => plainName(n) === name) ?? name;
+}
+
 function targetFor(files: string[], place: Place): Place {
-  if (!files.length) return place;
+  if (!files.length || !place.path) return place;
   const paths = files.map((f) => resolve(place.path, f));
   const owner = loadProjects()
     .filter((p) => p.path && inside(place.path, p.path))
@@ -84,6 +94,12 @@ function similar(dir: string, name: string, title: string): string | null {
   return best;
 }
 
+function fromRoot(file: string, home: Place, place: Place): string {
+  if (!home.path || !place.path) return file;
+  const path = relative(place.path, resolve(home.path, file));
+  return !path || path.startsWith('..') || isAbsolute(path) ? file : path.replace(/\\/g, '/');
+}
+
 interface Saved {
   name: string;
   project: string;
@@ -92,13 +108,14 @@ interface Saved {
 }
 
 function saveRecord(input: RecordInput, home: Place, now: Date): Saved {
-  const name = recordName(input.name);
-  if (!input.title?.trim() || !input.body?.trim()) {
-    throw new Error(`записи «${name}» нужны title и body`);
+  if (!input?.title?.trim() || !input.body?.trim()) {
+    throw new Error(`записи «${input?.name}» нужны title и body`);
   }
-  const place = targetFor(input.files ?? [], home);
+  const given = Array.isArray(input.files) ? input.files.map(String) : undefined;
+  const place = targetFor(given ?? [], home);
   const project = register(place);
   const dir = memoryDir(project.id);
+  const name = fileName(dir, String(input.name ?? ''));
   const path = join(dir, `${name}.md`);
   const title = clip(scrub(input.title), 200);
   const body = scrub(input.body);
@@ -108,7 +125,7 @@ function saveRecord(input: RecordInput, home: Place, now: Date): Saved {
     const get = (key: string) => (before ? field(before.fields, key) : undefined);
     const seen = before ? (Number(get('seen')) || 1) + 1 : 1;
     const fact = seen >= 2;
-    const files = input.files ?? get('files');
+    const files = given?.map((f) => fromRoot(f, home, place)) ?? get('files');
     const kind = KINDS.includes(input.kind as (typeof KINDS)[number]) ? input.kind : get('kind');
     const metadata: Fields = {
       ...((before?.fields.metadata as Fields | undefined) ?? {}),
@@ -152,6 +169,7 @@ export function save(input: SaveInput, state: State, now = new Date()): string {
     );
   const place = named ? placeOf(named) : locate(state.cwd);
   const records = input.records ?? [];
+  if (!Array.isArray(records)) throw new Error('records — это массив записей');
   const session = input.session;
   if (!session?.title?.trim() && !records.length) {
     throw new Error('нечего сохранять: нужны session.title или records');

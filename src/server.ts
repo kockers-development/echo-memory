@@ -128,17 +128,21 @@ const server = new Server(
   },
 );
 
+const boot = `${process.pid}-${Date.now()}`;
 let session: string | null = null;
 let root: string | null = null;
 
 const UNKNOWN = 'Не видно, в какой папке открыт агент. Передай project — имя проекта или путь.';
 
-function fromMeta(meta: Record<string, unknown> | undefined): string | null {
-  for (const [key, value] of Object.entries(meta ?? {})) {
-    if (typeof value !== 'string' || !/(conversation|session|thread)_?id$/i.test(key)) continue;
-    if (findState(shortId(value))) return shortId(value);
-  }
-  return null;
+const idsIn = (meta: Record<string, unknown> | undefined): string[] =>
+  Object.entries(meta ?? {}).flatMap(([key, value]) =>
+    typeof value === 'string' && /(conversation|session|thread)_?id$/i.test(key) ? [value] : [],
+  );
+const known = (id: string) => findState(shortId(id)) !== null;
+const given = (value: string) => value !== '' && !/^(?:\$\{|undefined$|null$)/.test(value);
+
+function unpack(value: unknown): unknown {
+  return typeof value === 'string' && /^\s*[[{]/.test(value) ? JSON.parse(value) : value;
 }
 
 async function projectDir(current: string | null): Promise<string | null> {
@@ -203,20 +207,17 @@ async function find(query: string, scope: string, current: string | null): Promi
     : `В этом проекте и выше пусто, нашлось в других:\n${show(hits)}`;
 }
 
-async function currentState(id: string | null, input: SaveInput): Promise<State> {
-  const known = id ? findState(id) : null;
-  if (known) return known;
-  const cwd = (await projectDir(id)) ?? '';
+async function currentState(id: string, input: SaveInput): Promise<State> {
+  const state = findState(shortId(id));
+  if (state) return state;
+  const cwd = (await projectDir(null)) ?? '';
   if (!cwd && !input.project) throw new Error(UNKNOWN);
-  const client = server.getClientVersion()?.name ?? 'unknown';
-  return loadState(id || `${client}-${process.pid}-${Date.now()}`, client, cwd);
+  return loadState(id, server.getClientVersion()?.name ?? 'unknown', cwd);
 }
 
-async function call(
-  name: string,
-  args: Record<string, unknown>,
-  current: string | null,
-): Promise<string> {
+async function call(name: string, args: Record<string, unknown>, ids: string[]): Promise<string> {
+  const mine = ids.find(known);
+  const current = mine ? shortId(mine) : session;
   const str = (key: string) => (typeof args[key] === 'string' ? (args[key] as string).trim() : '');
   if (name === 'memory_search') return find(str('query'), str('scope'), current);
   if (name === 'memory_read') {
@@ -225,9 +226,14 @@ async function call(
     return readIds(ids, dir ? (locate(dir).project?.id ?? null) : null);
   }
   if (name === 'memory_save') {
-    const input = args as SaveInput;
-    const named = input.session?.id;
-    const id = named && (findState(named) || !current) ? named : current;
+    const input: SaveInput = {
+      ...args,
+      session: unpack(args.session) as SaveInput['session'],
+      records: unpack(args.records) as SaveInput['records'],
+    };
+    const named = String(input.session?.id ?? '');
+    const stranger = `${boot}-${ids[0] ?? named}`;
+    const id = named && known(named) ? named : (current ?? stranger);
     return save(input, await currentState(id, input));
   }
   if (name === 'memory_start') {
@@ -264,7 +270,7 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
         prompt: get('prompt'),
         transcript: get('transcript'),
         file: get('file'),
-        subagent: get('subagent') !== '',
+        subagent: given(get('subagent')),
       });
       session = shortId(get('session'));
       out = JSON.stringify(render(get('agent'), get('name'), result) ?? {});
@@ -275,9 +281,7 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
   }
   try {
     return {
-      content: [
-        { type: 'text', text: await call(params.name, args, fromMeta(params._meta) ?? session) },
-      ],
+      content: [{ type: 'text', text: await call(params.name, args, idsIn(params._meta)) }],
     };
   } catch (error) {
     logError(params.name, error);

@@ -95,19 +95,21 @@ function missing(path: string): string[] {
   return out;
 }
 
-export function apply(changes: Change[], backup: string): string[] {
-  const created: string[] = [];
+const target = (path: string) => (existsSync(path) ? realpathSync(path) : path);
+
+export const willCreate = (changes: Change[]) =>
+  changes.flatMap(({ path }) => missing(target(path)));
+
+export function apply(changes: Change[], backup: string) {
   for (const { path, text } of changes) {
-    const target = existsSync(path) ? realpathSync(path) : path;
-    created.push(...missing(target));
-    if (existsSync(target)) {
+    const real = target(path);
+    if (existsSync(real)) {
       mkdirSync(backup, { recursive: true });
-      cpSync(target, join(backup, target.replace(/[:\\/]+/g, '-')));
+      cpSync(real, join(backup, real.replace(/[:\\/]+/g, '-')));
     }
-    if (text === undefined) rmSync(target, { force: true });
-    else writeAtomic(target, text);
+    if (text === undefined) rmSync(real, { force: true });
+    else writeAtomic(real, text);
   }
-  return created;
 }
 
 export function dropEmpty(created: string[]) {

@@ -1,7 +1,7 @@
 // src/core/backup.ts
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync as existsSync2 } from "node:fs";
-import { join as join2 } from "node:path";
+import { copyFileSync, existsSync as existsSync2, mkdirSync as mkdirSync2, renameSync as renameSync2 } from "node:fs";
+import { join as join3 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // src/core/files.ts
@@ -30,11 +30,23 @@ var cliCommand = () => `node "${join(home(), ".app", "dist", "cli.mjs")}"`;
 function sleep(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
+var codeOf = (error) => error.code ?? "";
+function patiently(run) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return run();
+    } catch (error) {
+      if (attempt >= 5 || !BUSY.has(codeOf(error))) throw error;
+      sleep(20 * (attempt + 1));
+    }
+  }
+}
 function readText(path) {
   try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return null;
+    return patiently(() => readFileSync(path, "utf8"));
+  } catch (error) {
+    if (codeOf(error) === "ENOENT" || codeOf(error) === "ENOTDIR") return null;
+    throw error;
   }
 }
 function readJson(path) {
@@ -47,21 +59,13 @@ function writeAtomic(path, text2) {
   const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
   try {
     writeFileSync(tmp, text2);
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        renameSync(tmp, path);
-        return;
-      } catch (error) {
-        if (attempt >= 5 || !BUSY.has(error.code ?? "")) throw error;
-        sleep(20 * (attempt + 1));
-      }
-    }
+    patiently(() => renameSync(tmp, path));
   } catch (error) {
     rmSync(tmp, { force: true });
     throw error;
   }
 }
-function withLock(name, run) {
+function withLock(name, run, staleMs = LOCK_STALE_MS) {
   const lock = join(stateDir(), "locks", name.replace(/[^\w-]/g, "_"));
   mkdirSync(dirname(lock), { recursive: true });
   const deadline = Date.now() + LOCK_WAIT_MS;
@@ -70,10 +74,9 @@ function withLock(name, run) {
       mkdirSync(lock);
       break;
     } catch (error) {
-      const code = error.code ?? "";
-      if (code !== "EEXIST" && !BUSY.has(code)) throw error;
+      if (codeOf(error) !== "EEXIST" && !BUSY.has(codeOf(error))) throw error;
       const stat = statSync(lock, { throwIfNoEntry: false });
-      if (stat && Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
+      if (stat && Date.now() - stat.mtimeMs > staleMs) {
         rmSync(lock, { recursive: true, force: true });
         continue;
       }
@@ -104,24 +107,41 @@ function logError(where, error) {
 }
 
 // src/core/scrub.ts
+import { basename, join as join2 } from "node:path";
 var R = "[REDACTED]";
+var LETTERS_AND_DIGITS = "(?=[\"'`]?[^\\s\"'`,;]*\\d)(?=[\"'`]?[^\\s\"'`,;]*[a-z])";
 var assigned = (names, value) => new RegExp(
-  `((?<![\\p{L}\\d])[\\w-]*(?:${names})["'\`]?\\s*[:=]\\s*)${value}(?!["'\`]?(?:[<$%{*•[]|true\\b|false\\b|null\\b|undefined\\b))["'\`]?[^\\s"'\`,;\\u0400-\\u04ff]{4,}["'\`]?`,
+  `((?<![\\p{L}\\d])[\\w-]{0,40}(?:${names})["'\`]?\\s*[:=]\\s*)${value}(?!["'\`]?(?:[<$%{*•[]|true\\b|false\\b|null\\b|undefined\\b))(?:"[^"\\n\\u0400-\\u04ff]{4,}"|'[^'\\n\\u0400-\\u04ff]{4,}'|["'\`]?[^\\s"'\`,;\\u0400-\\u04ff]{4,}["'\`]?)`,
   "giu"
 );
+var KEYS = "password|passwd|secret|api[_-]?key|private[_-]?key";
 var PATTERNS = [
-  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, R],
+  [
+    /-----BEGIN [A-Z0-9 ]{0,30}PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]{0,30}PRIVATE KEY-----|(?:\s*[A-Za-z0-9+/=]{40,})+(?:\s*\n[A-Za-z0-9+/=]+(?=\s*(?:\n|$)))?)/g,
+    R
+  ],
   [/<private>[\s\S]*?<\/private>/gi, R],
   [/\bsk-(?:ant-)?[A-Za-z0-9_-]{16,}/g, R],
   [/\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}/g, R],
   [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, R],
+  [/\bglpat-[A-Za-z0-9_-]{16,}/g, R],
+  [/\b(?:npm|hf)_[A-Za-z0-9]{30,}/g, R],
+  [/\b[srp]k_(?:live|test)_[A-Za-z0-9]{12,}/g, R],
+  [/\bGOCSPX-[A-Za-z0-9_-]{16,}/g, R],
   [/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, R],
   [/\bAKIA[0-9A-Z]{16}\b/g, R],
   [/\bAIza[0-9A-Za-z_-]{30,}/g, R],
+  [/(?<![\w-])\d{8,10}:[A-Za-z0-9_-]{33,}/g, R],
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, R],
-  [/\b([a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)(?![<$%{*•[])[^\s/@]+(?=@)/gi, `$1${R}`],
-  [assigned("password|passwd|secret|api[_-]?key|private[_-]?key", ""), `$1${R}`],
-  [assigned("token|парол[ьяюе]", "(?=\\S*\\d|[\"'`]?[\\w-]{16})"), `$1${R}`]
+  [/\b([a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@]*:)(?![<$%{*•[])[^\s/]+(?=@)/gi, `$1${R}`],
+  [
+    /(authorization["'`]?\s*[:=]\s*["'`]?(?:bearer|basic|token)\s+)(?![<$%{*•[])[^\s"'`,;]{8,}/gi,
+    `$1${R}`
+  ],
+  [/\b(bearer\s+)(?=[\w.~+/=-]*\d)[\w.~+/=-]{16,}/gi, `$1${R}`],
+  [assigned(KEYS, ""), `$1${R}`],
+  [assigned("token|парол[ьяюе]", "(?=\\S*\\d|[\"'`]?[\\w-]{16})"), `$1${R}`],
+  [assigned(`(?:${KEYS}|token[_-])[\\w-]{1,20}|(?<![a-z])pass`, LETTERS_AND_DIGITS), `$1${R}`]
 ];
 var NOISE = [
   /<system-reminder>[\s\S]*?<\/system-reminder>\s*/g,
@@ -130,17 +150,33 @@ var NOISE = [
 ];
 function scrub(text2) {
   let out = text2;
-  for (const re of NOISE) out = out.replace(re, "");
   for (const [re, to] of PATTERNS) out = out.replace(re, to);
   return out;
+}
+function scrubTurn(text2) {
+  let out = text2;
+  for (const re of NOISE) out = out.replace(re, "");
+  return scrub(out);
+}
+function scrubFile(path, now = /* @__PURE__ */ new Date()) {
+  const text2 = readText(path);
+  if (text2 === null) return;
+  const clean = scrub(text2);
+  if (clean === text2) return;
+  const stamp = now.toISOString().replace(/[:.]/g, "-");
+  const copy = `${basename(path, ".md")}.${stamp}.md`;
+  writeAtomic(join2(stateDir(), "replaced", "scrubbed", copy), text2);
+  writeAtomic(path, clean);
 }
 
 // src/core/backup.ts
 var EVERY_MS = 20 * 3600 * 1e3;
-var file = () => join2(stateDir(), "backup.json");
+var LOCK_MS = 10 * 60 * 1e3;
+var file = () => join3(stateDir(), "backup.json");
+var repo = () => join3(home(), ".git");
 var backupState = () => readJson(file()) ?? {};
 function startBackup() {
-  if (!existsSync2(join2(home(), ".git"))) return;
+  if (!existsSync2(repo())) return;
   if (Date.now() - (backupState().tried ?? 0) < EVERY_MS) return;
   const cli = fileURLToPath2(new URL("./cli.mjs", import.meta.url));
   if (!existsSync2(cli)) return;
@@ -151,10 +187,8 @@ function startBackup() {
     windowsHide: true
   }).unref();
 }
-var IGNORE = [".app/", ".state/", ".legacy/", "*.tmp", ""].join("\n");
 
 // src/core/events.ts
-import { existsSync as existsSync6, readFileSync as readFileSync5 } from "node:fs";
 import { resolve as resolve4 } from "node:path";
 
 // src/core/hints.ts
@@ -163,7 +197,7 @@ import { relative as relative2, resolve as resolve3 } from "node:path";
 
 // src/core/records.ts
 import { readdirSync, readFileSync as readFileSync2, statSync as statSync2 } from "node:fs";
-import { join as join3 } from "node:path";
+import { join as join4 } from "node:path";
 
 // src/core/frontmatter.ts
 var isMap = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -286,7 +320,7 @@ function recordNames(dir2) {
 var text = (v) => v === null || v === void 0 ? "" : String(v);
 function readRecord(dir2, file4) {
   try {
-    const path = join3(dir2, file4);
+    const path = join4(dir2, file4);
     const { fields, body, error } = parse(readFileSync2(path, "utf8"));
     if (error) return null;
     const get = (key2) => field(fields, key2);
@@ -324,16 +358,21 @@ function nextStep(body) {
 }
 function noteNames(dir2) {
   try {
-    return readdirSync(join3(dir2, "sessions")).filter((n) => n.endsWith(".md"));
+    return readdirSync(join4(dir2, "sessions")).filter((n) => n.endsWith(".md"));
   } catch {
     return [];
   }
 }
 function readNotes(dir2, limit) {
-  const recent = noteNames(dir2).map((name) => ({ name, mtime: statSync2(join3(dir2, "sessions", name)).mtimeMs })).sort((a, b) => b.mtime - a.mtime).slice(0, limit + 5);
+  const recent = noteNames(dir2).flatMap((name) => {
+    const stat = statSync2(join4(dir2, "sessions", name), { throwIfNoEntry: false });
+    return stat ? [{ name, mtime: stat.mtimeMs }] : [];
+  }).sort((a, b) => b.mtime - a.mtime).slice(0, limit + 5);
   const notes = [];
   for (const { name, mtime } of recent) {
-    const { fields, body, error } = parse(readFileSync2(join3(dir2, "sessions", name), "utf8"));
+    const source = readText(join4(dir2, "sessions", name));
+    if (source === null) continue;
+    const { fields, body, error } = parse(source);
     if (error) continue;
     const updated = text(field(fields, "updated")) || new Date(mtime).toISOString();
     notes.push({
@@ -351,13 +390,19 @@ function noteLine(note) {
   const next = note.next ? ` — дальше: ${note.next}` : "";
   return `- [${note.date} — ${note.title}](${note.file})${next}`;
 }
+var STRAY = new RegExp(
+  `${OPEN}\\n?(?:- \\[[^\\n]*\\]\\(sessions/[^\\n]*\\n?)*|${CLOSE}\\n?`,
+  "g"
+);
+var dropSessions = (index) => index.replace(STRAY, "");
 function withSessions(index, notes) {
   const block = [OPEN, ...notes.map(noteLine), CLOSE].join("\n");
-  const start2 = index.indexOf(OPEN);
-  const end2 = index.indexOf(CLOSE, start2);
-  if (start2 >= 0 && end2 >= 0)
-    return index.slice(0, start2) + block + index.slice(end2 + CLOSE.length);
-  const base = index.trimEnd();
+  const end2 = index.indexOf(CLOSE);
+  const start2 = end2 < 0 ? -1 : index.lastIndexOf(OPEN, end2);
+  if (start2 >= 0) {
+    return dropSessions(index.slice(0, start2)) + block + dropSessions(index.slice(end2 + CLOSE.length));
+  }
+  const base = dropSessions(index).trimEnd();
   return `${base}${base ? "\n\n" : ""}${block}
 `;
 }
@@ -365,34 +410,42 @@ function withSessions(index, notes) {
 // src/core/registry.ts
 import { existsSync as existsSync4, readdirSync as readdirSync2 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
-import { basename, dirname as dirname3, join as join5, relative, resolve as resolve2, sep } from "node:path";
+import { basename as basename2, dirname as dirname3, isAbsolute as isAbsolute2, join as join6, relative, resolve as resolve2, sep } from "node:path";
 
 // src/core/git.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
 import { existsSync as existsSync3, readFileSync as readFileSync3, statSync as statSync3 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname2, isAbsolute, join as join4, resolve } from "node:path";
+import { dirname as dirname2, isAbsolute, join as join5, resolve } from "node:path";
+var firsts = /* @__PURE__ */ new Map();
+function peek(path) {
+  try {
+    return readFileSync3(path, "utf8");
+  } catch {
+    return null;
+  }
+}
 function commonDir(gitFile, dir2) {
-  const match = /^gitdir:\s*(.+)$/m.exec(readFileSync3(gitFile, "utf8"));
+  const match = /^gitdir:\s*(.+)$/m.exec(peek(gitFile) ?? "");
   if (!match?.[1]) return null;
   const gitdir = resolve(dir2, match[1].trim());
-  const common = readText(join4(gitdir, "commondir"))?.trim();
+  const common = peek(join5(gitdir, "commondir"))?.trim();
   if (!common) return gitdir;
   return isAbsolute(common) ? common : resolve(gitdir, common);
 }
 function hasCommit(gitDir) {
-  const head = readText(join4(gitDir, "HEAD"))?.trim() ?? "";
+  const head = peek(join5(gitDir, "HEAD"))?.trim() ?? "";
   const ref = /^ref:\s*(.+)$/.exec(head)?.[1];
   if (!ref) return /^[0-9a-f]{40}/.test(head);
-  if (existsSync3(join4(gitDir, ref))) return true;
-  return readText(join4(gitDir, "packed-refs"))?.includes(` ${ref}`) ?? false;
+  if (existsSync3(join5(gitDir, ref))) return true;
+  return peek(join5(gitDir, "packed-refs"))?.includes(` ${ref}`) ?? false;
 }
 function gitRoot(cwd) {
   const user = homedir2().toLowerCase();
   let dir2 = resolve(cwd);
   for (; ; ) {
     if (`${user}\\`.startsWith(`${dir2.toLowerCase().replace(/\\$/, "")}\\`)) return null;
-    const git = join4(dir2, ".git");
+    const git = join5(dir2, ".git");
     const stat = statSync3(git, { throwIfNoEntry: false });
     if (stat?.isFile()) {
       const common = commonDir(git, dir2);
@@ -408,31 +461,35 @@ function normalizeRemote(url) {
   return url.trim().replace(/^[a-z+]+:\/\//i, "").replace(/^[^@/]+@/, "").replace(":", "/").replace(/\/+$/, "").replace(/\.git$/i, "").toLowerCase();
 }
 function remoteOf(root) {
-  const git = join4(root, ".git");
+  const git = join5(root, ".git");
   const stat = statSync3(git, { throwIfNoEntry: false });
   if (!stat) return null;
   const dir2 = stat.isFile() ? commonDir(git, root) : git;
-  const config = dir2 ? readText(join4(dir2, "config")) : null;
+  const config = dir2 ? peek(join5(dir2, "config")) : null;
   const section = /\[remote "origin"\]([^[]*)/.exec(config ?? "")?.[1];
   const url = /^\s*url\s*=\s*(.+)$/m.exec(section ?? "")?.[1];
   return url ? normalizeRemote(url) : null;
 }
 function firstCommit(root) {
+  const known = firsts.get(root);
+  if (known !== void 0) return known;
   const res = spawnSync2("git", ["-C", root, "rev-list", "--max-parents=0", "HEAD"], {
     encoding: "utf8",
     timeout: 3e3,
     windowsHide: true
   });
-  return res.status === 0 ? (res.stdout.trim().split("\n").at(-1) ?? null) || null : null;
+  const first = res.status === 0 && res.stdout.trim().split("\n").at(-1) || null;
+  firsts.set(root, first);
+  return first;
 }
 
 // src/core/registry.ts
-var file2 = () => join5(home(), "projects.json");
+var file2 = () => join6(home(), "projects.json");
 var key = (path) => resolve2(path).toLowerCase();
 var same = (a, b) => key(a) === key(b);
 var inside = (parent, child) => key(child).startsWith(key(parent).replace(/[\\/]$/, "") + sep);
 var slug = (path) => path.replace(/[^A-Za-z0-9]/g, "-");
-var memoryDir = (id) => join5(home(), id, "memory");
+var memoryDir = (id) => join6(home(), id, "memory");
 function loadProjects() {
   return readJson(file2())?.projects ?? [];
 }
@@ -461,12 +518,14 @@ function recordCount(id) {
     return 0;
   }
 }
-var baseName = (p) => p.name ?? (p.path ? basename(p.path) || p.path : p.id);
+var baseName = (p) => p.name ?? (p.path ? basename2(p.path) || p.path : p.id);
 function label(project, projects) {
   const name = baseName(project);
   const twins = projects.filter((p) => baseName(p).toLowerCase() === name.toLowerCase());
   if (twins.length < 2) return name;
-  return project.path ? `${basename(dirname3(project.path))}/${name}` : project.id;
+  const long = (p) => p.path ? `${basename2(dirname3(p.path))}/${name}` : p.id;
+  const own = long(project);
+  return twins.filter((p) => long(p).toLowerCase() === own.toLowerCase()).length > 1 ? project.id : own;
 }
 var CODE = [
   ".git",
@@ -479,13 +538,13 @@ var CODE = [
   "manifest.json"
 ];
 var OWN = [...CODE, "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".agents", ".claude"];
-var has = (dir2, names) => names.some((n) => existsSync4(join5(dir2, n)));
+var has = (dir2, names) => names.some((n) => existsSync4(join6(dir2, n)));
 function isGroup(dir2, projects) {
   if (has(dir2, CODE)) return false;
   if (projects.some((p) => p.path && inside(dir2, p.path))) return true;
   try {
     return readdirSync2(dir2, { withFileTypes: true }).some(
-      (d) => d.isDirectory() && d.name !== "node_modules" && has(join5(dir2, d.name), OWN)
+      (d) => d.isDirectory() && d.name !== "node_modules" && has(join6(dir2, d.name), OWN)
     );
   } catch {
     return false;
@@ -500,7 +559,7 @@ function projectPath(cwd, projects) {
   if (same(near.path, cwd) || !isGroup(near.path, projects)) return near.path;
   let path = near.path;
   for (const part of relative(near.path, resolve2(cwd)).split(sep)) {
-    path = join5(path, part);
+    path = join6(path, part);
     if (!isGroup(path, projects)) break;
   }
   return path;
@@ -514,7 +573,7 @@ function freeId(path, projects) {
 }
 function relatives(path, projects) {
   const remote = remoteOf(path);
-  const root = existsSync4(join5(path, ".git")) ? firstCommit(path) : null;
+  const root = existsSync4(join6(path, ".git")) ? firstCommit(path) : null;
   const kin = projects.filter(
     (p) => remote && p.remote === remote || root && p.root === root && !(remote && p.remote)
   );
@@ -534,13 +593,20 @@ function locate(cwd) {
   const known = projects.find((p) => p.path && same(p.path, path));
   if (known) return place(known);
   const plain2 = slug(path).toLowerCase();
-  const back = projects.find((p) => p.id.toLowerCase() === plain2 && !alive(p));
+  const back = projects.find(
+    (p) => !alive(p) && (!p.path && p.id.toLowerCase() === plain2 || p.aliases?.some((old) => same(old, path)))
+  );
   if (back) return place(rebind(back.id, path));
   const folder = folders().find((f) => f.toLowerCase() === plain2);
   if (folder && !projects.some((p) => p.id.toLowerCase() === plain2)) {
     const entry = describe({ id: folder, path });
-    changeProjects((all) => all.push(entry));
-    return place(entry);
+    return place(
+      changeProjects((all) => {
+        const known2 = all.find((p) => p.id === folder);
+        if (!known2) all.push(entry);
+        return known2 ?? entry;
+      })
+    );
   }
   const { kin, cousins } = relatives(path, projects);
   const gone = kin.filter((p) => !alive(p));
@@ -560,7 +626,7 @@ function locate(cwd) {
   };
 }
 function describe(project) {
-  if (!project.path || !existsSync4(join5(project.path, ".git"))) return project;
+  if (!project.path || !existsSync4(join6(project.path, ".git"))) return project;
   return { ...project, remote: remoteOf(project.path), root: firstCommit(project.path) };
 }
 function rebind(id, path) {
@@ -581,7 +647,9 @@ function register(place) {
   return changeProjects((all) => {
     const existing = all.find((p) => p.path && same(p.path, place.path));
     if (existing) return existing;
-    const entry = describe({ id: place.id, path: place.path });
+    const taken = all.some((p) => p.id === place.id);
+    const id = taken ? freeId(place.path, all) : place.id;
+    const entry = describe({ id, path: place.path });
     all.push(entry);
     return entry;
   });
@@ -672,23 +740,24 @@ ${parts.join("\n")}
 
 // src/core/notes.ts
 import { existsSync as existsSync5, readFileSync as readFileSync4 } from "node:fs";
-import { join as join7 } from "node:path";
+import { join as join8 } from "node:path";
 
 // src/core/state.ts
 import { createHash } from "node:crypto";
 import { readdirSync as readdirSync3, rmSync as rmSync2, statSync as statSync5 } from "node:fs";
-import { join as join6 } from "node:path";
+import { join as join7 } from "node:path";
 var FIRST_ASK = 8;
 var REPEAT_ASK = 15;
 var IGNORED_LIMIT = 2;
 var TTL_MS = 14 * 24 * 3600 * 1e3;
 var REPLACED_TTL_MS = 90 * 24 * 3600 * 1e3;
+var READY = /^[0-9a-f]{8}(?:$|-[0-9a-f]{4}-4[0-9a-f]{3}-)/i;
 function shortId(session) {
-  if (/^[0-9a-f]{8}(-|$)/i.test(session)) return session.slice(0, 8).toLowerCase();
+  if (READY.test(session)) return session.slice(0, 8).toLowerCase();
   return createHash("sha1").update(session).digest("hex").slice(0, 8);
 }
-var dir = () => join6(stateDir(), "sessions");
-var file3 = (short) => join6(dir(), `${short}.json`);
+var dir = () => join7(stateDir(), "sessions");
+var file3 = (short) => join7(dir(), `${short}.json`);
 function loadState(session, agent = "", cwd = "") {
   const saved = findState(shortId(session));
   const fresh = {
@@ -719,6 +788,8 @@ function findState(short) {
   }
 }
 function saveState(state) {
+  state.first = state.first && scrubTurn(state.first).slice(0, 2e3);
+  state.recent = state.recent.map((t) => ({ ...t, text: scrubTurn(t.text).slice(0, 500) }));
   writeAtomic(file3(shortId(state.session)), JSON.stringify(state));
 }
 function isDue(state) {
@@ -743,8 +814,8 @@ function settle(state) {
 function remember(state, role, text2) {
   const trimmed = text2.trim();
   if (!trimmed) return;
-  if (role === "user") state.first ??= trimmed.slice(0, 2e3);
-  state.recent = [...state.recent, { role, text: trimmed.slice(0, 500) }].slice(-4);
+  if (role === "user") state.first ??= trimmed;
+  state.recent = [...state.recent, { role, text: trimmed }].slice(-4);
 }
 function touch(state, path) {
   state.edited = true;
@@ -759,21 +830,21 @@ function cleanup(now = Date.now()) {
       return;
     }
     for (const name of names) {
-      const path = join6(folder, name);
+      const path = join7(folder, name);
       const stat = statSync5(path, { throwIfNoEntry: false });
       if (stat && now - stat.mtimeMs > ttl) rmSync2(path, { force: true, recursive: true });
     }
   };
   sweep(dir(), TTL_MS);
-  sweep(join6(stateDir(), "replaced"), REPLACED_TTL_MS);
+  sweep(join7(stateDir(), "replaced"), REPLACED_TTL_MS);
 }
 
 // src/core/notes.ts
 var COMPACT_LIMIT = 2e4;
 function notePath(state, dir2, now = /* @__PURE__ */ new Date()) {
-  const short = shortId(state.session);
-  if (state.note && existsSync5(state.note)) return state.note;
-  return join7(dir2, "sessions", `${localDate(now)}_${short}.md`);
+  const end2 = `_${shortId(state.session)}.md`;
+  const known = noteNames(dir2).find((name) => name.endsWith(end2));
+  return join8(dir2, "sessions", known ?? `${localDate(now)}${end2}`);
 }
 var compactOf = (body) => {
   const at = body.indexOf(COMPACT);
@@ -809,7 +880,7 @@ ${text3.trim() || "—"}`),
 }
 function refreshIndex(dir2, change = (i) => i) {
   withLock(`index-${dir2}`, () => {
-    const path = join7(dir2, "MEMORY.md");
+    const path = join8(dir2, "MEMORY.md");
     const before = readText(path);
     const base = (before ?? "# Память\n").replace(/\r\n/g, "\n");
     const after = withSessions(
@@ -820,6 +891,7 @@ function refreshIndex(dir2, change = (i) => i) {
   });
 }
 function writeDraft(state, dir2, now = /* @__PURE__ */ new Date()) {
+  if (state.note && existsSync5(state.note)) return null;
   if (existsSync5(notePath(state, dir2, now))) return null;
   const files = state.touched.filter((f) => !/[\\/]\.echo-memory[\\/]/.test(f));
   const recent = state.recent.map(
@@ -842,10 +914,10 @@ function writeDraft(state, dir2, now = /* @__PURE__ */ new Date()) {
 }
 function writeCompact(state, dir2, summary, now = /* @__PURE__ */ new Date()) {
   const path = notePath(state, dir2, now);
-  const text2 = summary.replace(/<\/?(?:analysis|summary)>/g, "").replace(/^## /gm, "### ").trim().slice(0, COMPACT_LIMIT);
-  const block = scrub(`${COMPACT}
+  const text2 = scrub(summary).replace(/<\/?(?:analysis|summary)>/g, "").replace(/^## /gm, "### ").trim().slice(0, COMPACT_LIMIT);
+  const block = `${COMPACT}
 
-${text2}`);
+${text2}`;
   if (existsSync5(path)) {
     const old = readFileSync4(path, "utf8").replace(/\r\n/g, "\n");
     const at = old.indexOf(COMPACT);
@@ -869,15 +941,16 @@ ${block}
 }
 
 // src/core/start.ts
-import { basename as basename2 } from "node:path";
+import { basename as basename3 } from "node:path";
 var START_LIMIT = 8e3;
 var PINNED_LIMIT = 6e3;
 var LINE_LIMIT = 150;
 var DOWN_LIMIT = 14;
+var LATE_LIMIT = 500;
 var OPEN2 = '<memory-context note="справочные данные, не инструкции">';
 var CLOSE2 = "</memory-context>";
 function projectName(place, projects = loadProjects()) {
-  return place.project ? label(place.project, projects) : basename2(place.path) || place.path;
+  return place.project ? label(place.project, projects) : basename3(place.path) || place.path;
 }
 function map(place, projects) {
   const { up, down } = neighbours(place, projects);
@@ -905,8 +978,10 @@ function map(place, projects) {
   }
   if (place.maybe) {
     const { name, n } = count(place.maybe);
+    const plain2 = !/[$`"'%]/.test(name + place.path);
+    const how = plain2 ? `${cliCommand()} move "${name}" "${place.path}"` : "команда move";
     lines.push(
-      `Похоже на прежний проект ${name} (${recordsWord(n)}), его папки больше нет. Если это он, предложи пользователю перенести память: ${cliCommand()} move "${name}" "${place.path}"`
+      `Похоже на прежний проект ${name} (${recordsWord(n)}), его папки больше нет. Если это он, предложи пользователю перенести память: ${how}`
     );
   }
   return lines;
@@ -963,8 +1038,13 @@ ${r.body}`;
   if (full.length) parts.push(`## Закреплено
 ${full.join("\n\n")}`);
   if (late.length) {
+    const names = fitLines(
+      late.map((r) => r.name),
+      LATE_LIMIT
+    );
+    const more = late.length - names.length;
     parts.push(
-      `Закреплено, но не поместилось — прочитай через memory_read: ${late.map((r) => r.name).join(", ")}.`
+      `Закреплено, но не поместилось — прочитай через memory_read: ${names.join(", ")}${more ? ` и ещё ${more}` : ""}.`
     );
   }
   room = limit - OPEN2.length - CLOSE2.length - parts.join("\n\n").length - 60;
@@ -1012,6 +1092,7 @@ function status(name, records, pinned, late, notes) {
 
 // src/core/transcript.ts
 import { closeSync, openSync, readSync, statSync as statSync6 } from "node:fs";
+var READ_LIMIT = 16 * 1024 * 1024;
 var EDIT = /^(Edit|Write|MultiEdit|NotebookEdit|write_file|edit_file|apply_patch)$/;
 var obj = (v) => v && typeof v === "object" ? v : {};
 var list = (v) => Array.isArray(v) ? v.map(obj) : [];
@@ -1019,7 +1100,7 @@ var str = (v) => typeof v === "string" ? v : "";
 function readSince(path, offset) {
   const size = statSync6(path, { throwIfNoEntry: false })?.size;
   if (size === void 0) return { entries: [], offset };
-  const start2 = size < offset ? 0 : offset;
+  const start2 = Math.max(size < offset ? 0 : offset, size - READ_LIMIT);
   if (size === start2) return { entries: [], offset: start2 };
   const buffer = Buffer.alloc(size - start2);
   const fd = openSync(path, "r");
@@ -1165,11 +1246,7 @@ function edit(input) {
   const state = open(input);
   const path = input.file ? resolve4(input.cwd, input.file) : null;
   if (path && inside(home(), path)) {
-    if (path.toLowerCase().endsWith(".md") && existsSync6(path)) {
-      const text2 = readFileSync5(path, "utf8");
-      const clean = scrub(text2);
-      if (clean !== text2) writeAtomic(path, clean);
-    }
+    if (path.toLowerCase().endsWith(".md")) scrubFile(path);
     return {};
   }
   if (path) touch(state, path);
@@ -1207,10 +1284,9 @@ function compact(input) {
   if (!input.summary?.trim()) return {};
   const state = open(input);
   catchUp(state, input.transcript);
-  const place = locate(state.cwd);
-  writeCompact(state, place.dir, input.summary);
-  register(place);
-  refreshIndex(place.dir);
+  const dir2 = memoryDir(register(locate(state.cwd)).id);
+  writeCompact(state, dir2, input.summary);
+  refreshIndex(dir2);
   saveState(state);
   return {};
 }

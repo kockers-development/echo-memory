@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { home, readJson, withLock, writeAtomic } from './files.ts';
 import { firstCommit, gitRoot, remoteOf } from './git.ts';
 
@@ -72,7 +72,11 @@ export function label(project: Project, projects: Project[]): string {
   const name = baseName(project);
   const twins = projects.filter((p) => baseName(p).toLowerCase() === name.toLowerCase());
   if (twins.length < 2) return name;
-  return project.path ? `${basename(dirname(project.path))}/${name}` : project.id;
+  const long = (p: Project) => (p.path ? `${basename(dirname(p.path))}/${name}` : p.id);
+  const own = long(project);
+  return twins.filter((p) => long(p).toLowerCase() === own.toLowerCase()).length > 1
+    ? project.id
+    : own;
 }
 
 const CODE = [
@@ -150,14 +154,23 @@ export function locate(cwd: string): Place {
   if (known) return place(known);
 
   const plain = slug(path).toLowerCase();
-  const back = projects.find((p) => p.id.toLowerCase() === plain && !alive(p));
+  const back = projects.find(
+    (p) =>
+      !alive(p) &&
+      ((!p.path && p.id.toLowerCase() === plain) || p.aliases?.some((old) => same(old, path))),
+  );
   if (back) return place(rebind(back.id, path));
 
   const folder = folders().find((f) => f.toLowerCase() === plain);
   if (folder && !projects.some((p) => p.id.toLowerCase() === plain)) {
     const entry = describe({ id: folder, path });
-    changeProjects((all) => all.push(entry));
-    return place(entry);
+    return place(
+      changeProjects((all) => {
+        const known = all.find((p) => p.id === folder);
+        if (!known) all.push(entry);
+        return known ?? entry;
+      }),
+    );
   }
 
   const { kin, cousins } = relatives(path, projects);
@@ -202,7 +215,9 @@ export function register(place: Place): Project {
   return changeProjects((all) => {
     const existing = all.find((p) => p.path && same(p.path, place.path));
     if (existing) return existing;
-    const entry = describe({ id: place.id, path: place.path });
+    const taken = all.some((p) => p.id === place.id);
+    const id = taken ? freeId(place.path, all) : place.id;
+    const entry = describe({ id, path: place.path });
     all.push(entry);
     return entry;
   });
@@ -218,19 +233,24 @@ export function neighbours(place: Place, projects = loadProjects()) {
 }
 
 export function findProject(query: string, projects = loadProjects()): Project | null {
-  const q = query.trim().toLowerCase();
+  const asked = query.trim();
+  const q = (isAbsolute(asked) ? resolve(asked) : asked).toLowerCase();
   if (!q) return null;
-  const names = (p: Project) => [
-    p.id,
-    label(p, projects),
-    baseName(p),
-    p.path ?? '',
-    ...(p.aliases ?? []),
-    ...(p.aliases ?? []).map((a) => basename(a)),
+  const tiers: ((p: Project) => string[])[] = [
+    (p) => [p.id, p.path ?? '', label(p, projects)],
+    (p) => [baseName(p)],
+    (p) => (p.aliases ?? []).flatMap((old) => [old, basename(old)]),
   ];
-  const exact = projects.filter((p) => names(p).some((n) => n.toLowerCase() === q));
-  const live = exact.filter((p) => p.status !== 'archived');
-  if (live[0] ?? exact[0]) return live[0] ?? exact[0] ?? null;
+  for (const names of tiers) {
+    const hits = projects.filter((p) => names(p).some((n) => n.toLowerCase() === q));
+    const live = hits.filter((p) => p.status !== 'archived');
+    const found = live.length ? live : hits;
+    if (found.length > 1) {
+      const list = found.map((p) => label(p, projects)).join(', ');
+      throw new Error(`«${asked}» — это несколько проектов: ${list}. Уточни, какой нужен`);
+    }
+    if (found[0]) return found[0];
+  }
   const part = projects.filter((p) => baseName(p).toLowerCase().includes(q));
   return part.length === 1 ? (part[0] ?? null) : null;
 }

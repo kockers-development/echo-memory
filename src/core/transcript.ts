@@ -1,6 +1,7 @@
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
 import { remember, type State, touch } from './state.ts';
 
+const READ_LIMIT = 16 * 1024 * 1024;
 const EDIT = /^(Edit|Write|MultiEdit|NotebookEdit|write_file|edit_file|apply_patch)$/;
 
 type Json = Record<string, unknown>;
@@ -11,7 +12,7 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 export function readSince(path: string, offset: number): { entries: Json[]; offset: number } {
   const size = statSync(path, { throwIfNoEntry: false })?.size;
   if (size === undefined) return { entries: [], offset };
-  const start = size < offset ? 0 : offset;
+  const start = Math.max(size < offset ? 0 : offset, size - READ_LIMIT);
   if (size === start) return { entries: [], offset: start };
   const buffer = Buffer.alloc(size - start);
   const fd = openSync(path, 'r');

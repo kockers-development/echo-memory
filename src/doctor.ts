@@ -9,6 +9,7 @@ import { locate } from './core/registry.ts';
 import { START_LIMIT } from './core/start.ts';
 
 const DAY = 86400000;
+const START_MS = 300;
 
 export interface Check {
   ok: boolean | null;
@@ -60,18 +61,23 @@ function serverTools(): Promise<Check> {
 }
 
 function startHook(): Check {
-  const from = performance.now();
-  const input = { session_id: 'doctor-check', cwd: process.cwd() };
-  const res = spawnSync('node', [script('hook.mjs'), 'claude', 'SessionStart'], {
-    input: JSON.stringify(input),
-    encoding: 'utf8',
-    windowsHide: true,
-  });
-  const ms = Math.round(performance.now() - from);
+  const input = JSON.stringify({ session_id: 'doctor-check', cwd: process.cwd() });
+  const run = () => {
+    const from = performance.now();
+    const res = spawnSync('node', [script('hook.mjs'), 'claude', 'SessionStart'], {
+      input,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    return { res, ms: Math.round(performance.now() - from) };
+  };
+  const first = run();
+  const { res, ms } = first.ms <= START_MS ? first : run();
   try {
     const n = JSON.parse(res.stdout).hookSpecificOutput.additionalContext.length;
     const text = `Старт в этой папке: ${n} символов за ${ms} мс`;
-    return n <= START_LIMIT ? good(text) : bad(`${text}, лимит — ${START_LIMIT}`);
+    if (n > START_LIMIT) return bad(`${text}, лимит — ${START_LIMIT}`);
+    return ms <= START_MS ? good(text) : note(`${text}, дольше ${START_MS} мс`);
   } catch {
     return bad(`Хук старта не ответил: ${(res.stderr || res.error?.message || '').slice(0, 300)}`);
   }

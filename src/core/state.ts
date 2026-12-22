@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { logError, readJson, stateDir, writeAtomic } from './files.ts';
+import { scrubTurn } from './scrub.ts';
 
 export const FIRST_ASK = 8;
 export const REPEAT_ASK = 15;
@@ -32,8 +33,10 @@ export interface State {
   hinted: string[];
 }
 
+const READY = /^[0-9a-f]{8}(?:$|-[0-9a-f]{4}-4[0-9a-f]{3}-)/i;
+
 export function shortId(session: string): string {
-  if (/^[0-9a-f]{8}(-|$)/i.test(session)) return session.slice(0, 8).toLowerCase();
+  if (READY.test(session)) return session.slice(0, 8).toLowerCase();
   return createHash('sha1').update(session).digest('hex').slice(0, 8);
 }
 
@@ -72,6 +75,8 @@ export function findState(short: string): State | null {
 }
 
 export function saveState(state: State) {
+  state.first = state.first && scrubTurn(state.first).slice(0, 2000);
+  state.recent = state.recent.map((t) => ({ ...t, text: scrubTurn(t.text).slice(0, 500) }));
   writeAtomic(file(shortId(state.session)), JSON.stringify(state));
 }
 
@@ -100,8 +105,8 @@ export function settle(state: State) {
 export function remember(state: State, role: Turn['role'], text: string) {
   const trimmed = text.trim();
   if (!trimmed) return;
-  if (role === 'user') state.first ??= trimmed.slice(0, 2000);
-  state.recent = [...state.recent, { role, text: trimmed.slice(0, 500) }].slice(-4);
+  if (role === 'user') state.first ??= trimmed;
+  state.recent = [...state.recent, { role, text: trimmed }].slice(-4);
 }
 
 export function touch(state: State, path: string) {

@@ -1,10 +1,9 @@
-import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { home, writeAtomic } from './files.ts';
+import { home } from './files.ts';
 import { fileHint } from './hints.ts';
 import { refreshIndex, writeCompact, writeDraft } from './notes.ts';
-import { inside, locate, register } from './registry.ts';
-import { scrub } from './scrub.ts';
+import { inside, locate, memoryDir, register } from './registry.ts';
+import { scrubFile } from './scrub.ts';
 import { buildStart } from './start.ts';
 import {
   ask,
@@ -95,11 +94,7 @@ function edit(input: HookInput): HookOutput {
   const state = open(input);
   const path = input.file ? resolve(input.cwd, input.file) : null;
   if (path && inside(home(), path)) {
-    if (path.toLowerCase().endsWith('.md') && existsSync(path)) {
-      const text = readFileSync(path, 'utf8');
-      const clean = scrub(text);
-      if (clean !== text) writeAtomic(path, clean);
-    }
+    if (path.toLowerCase().endsWith('.md')) scrubFile(path);
     return {};
   }
   if (path) touch(state, path);
@@ -140,10 +135,9 @@ function compact(input: HookInput): HookOutput {
   if (!input.summary?.trim()) return {};
   const state = open(input);
   catchUp(state, input.transcript);
-  const place = locate(state.cwd);
-  writeCompact(state, place.dir, input.summary);
-  register(place);
-  refreshIndex(place.dir);
+  const dir = memoryDir(register(locate(state.cwd)).id);
+  writeCompact(state, dir, input.summary);
+  refreshIndex(dir);
   saveState(state);
   return {};
 }

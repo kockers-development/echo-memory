@@ -2,23 +2,32 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { readText } from './files.ts';
+
+const firsts = new Map<string, string | null>();
+
+function peek(path: string): string | null {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return null;
+  }
+}
 
 function commonDir(gitFile: string, dir: string): string | null {
-  const match = /^gitdir:\s*(.+)$/m.exec(readFileSync(gitFile, 'utf8'));
+  const match = /^gitdir:\s*(.+)$/m.exec(peek(gitFile) ?? '');
   if (!match?.[1]) return null;
   const gitdir = resolve(dir, match[1].trim());
-  const common = readText(join(gitdir, 'commondir'))?.trim();
+  const common = peek(join(gitdir, 'commondir'))?.trim();
   if (!common) return gitdir;
   return isAbsolute(common) ? common : resolve(gitdir, common);
 }
 
 function hasCommit(gitDir: string): boolean {
-  const head = readText(join(gitDir, 'HEAD'))?.trim() ?? '';
+  const head = peek(join(gitDir, 'HEAD'))?.trim() ?? '';
   const ref = /^ref:\s*(.+)$/.exec(head)?.[1];
   if (!ref) return /^[0-9a-f]{40}/.test(head);
   if (existsSync(join(gitDir, ref))) return true;
-  return readText(join(gitDir, 'packed-refs'))?.includes(` ${ref}`) ?? false;
+  return peek(join(gitDir, 'packed-refs'))?.includes(` ${ref}`) ?? false;
 }
 
 export function gitRoot(cwd: string): string | null {
@@ -55,17 +64,21 @@ export function remoteOf(root: string): string | null {
   const stat = statSync(git, { throwIfNoEntry: false });
   if (!stat) return null;
   const dir = stat.isFile() ? commonDir(git, root) : git;
-  const config = dir ? readText(join(dir, 'config')) : null;
+  const config = dir ? peek(join(dir, 'config')) : null;
   const section = /\[remote "origin"\]([^[]*)/.exec(config ?? '')?.[1];
   const url = /^\s*url\s*=\s*(.+)$/m.exec(section ?? '')?.[1];
   return url ? normalizeRemote(url) : null;
 }
 
 export function firstCommit(root: string): string | null {
+  const known = firsts.get(root);
+  if (known !== undefined) return known;
   const res = spawnSync('git', ['-C', root, 'rev-list', '--max-parents=0', 'HEAD'], {
     encoding: 'utf8',
     timeout: 3000,
     windowsHide: true,
   });
-  return res.status === 0 ? (res.stdout.trim().split('\n').at(-1) ?? null) || null : null;
+  const first = (res.status === 0 && res.stdout.trim().split('\n').at(-1)) || null;
+  firsts.set(root, first);
+  return first;
 }

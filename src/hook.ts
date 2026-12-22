@@ -21,7 +21,10 @@ const str = (v: unknown) => (typeof v === 'string' ? v : '');
 function stdin(): Promise<string> {
   return new Promise((resolve, reject) => {
     let data = '';
-    const timer = setTimeout(() => reject(new Error('stdin timeout')), 2000);
+    const timer = setTimeout(() => {
+      process.stdin.destroy();
+      resolve(data);
+    }, 2000);
     process.stdin.setEncoding('utf8');
     process.stdin.on('data', (chunk) => {
       data += chunk;

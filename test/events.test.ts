@@ -5,6 +5,7 @@ import { handle } from '../src/core/events.ts';
 import { locate, register } from '../src/core/registry.ts';
 import { save } from '../src/core/save.ts';
 import { FIRST_ASK, loadState, REPEAT_ASK, shortId } from '../src/core/state.ts';
+import { readSince } from '../src/core/transcript.ts';
 import { box, folder, memoryOf, put, record, sandbox } from './helpers.ts';
 
 sandbox();
@@ -155,4 +156,23 @@ it('секрет, записанный прямо в файл памяти, вы
   expect(readFileSync(file, 'utf8')).toContain('token: [REDACTED]');
   expect(loadState(id).edited).toBe(false);
   expect(statSync(file).size).toBeGreaterThan(0);
+});
+
+it('секрет длиннее обрезки не попадает в черновик', () => {
+  const app = folder('app');
+  handle('prompt', input(app, { prompt: `<private>${'личное '.repeat(400)}</private> сделай` }));
+  handle('edit', input(app, { file: join(app, 'a.ts') }));
+  handle('end', input(app));
+  const text = readFileSync(join(memoryOf(app), 'sessions', notes(app)[0] ?? ''), 'utf8');
+  expect(text).not.toContain('личное');
+  expect(text).toContain('сделай');
+  expect(loadState(id).first).toBe('[REDACTED] сделай');
+});
+
+it('от огромной переписки читается только хвост', () => {
+  const path = join(box, 'big.jsonl');
+  put(path, `{"n":1}\n{"n":2,"pad":"${'x'.repeat(17 * 1024 * 1024)}"}\n{"n":3}\n`);
+  const { entries, offset } = readSince(path, 0);
+  expect(entries).toEqual([{ n: 3 }]);
+  expect(offset).toBe(statSync(path).size);
 });

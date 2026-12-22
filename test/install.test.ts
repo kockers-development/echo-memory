@@ -1,22 +1,29 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync, symlinkSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { editToml } from '../src/agents/codex.ts';
+import { connect, plan } from '../src/app.ts';
 import { box, folder, mem, put, sandbox } from './helpers.ts';
 
 sandbox();
 
+const KEYS = ['USERPROFILE', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME'];
 const env = { ...process.env };
 let user = '';
 
 beforeEach(() => {
   user = folder('user');
-  for (const key of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME']) delete process.env[key];
+  for (const key of KEYS) delete process.env[key];
   process.env.USERPROFILE = user;
+  if (homedir() !== user) throw new Error('тест вышел бы в настоящий профиль');
 });
 afterEach(() => {
-  process.env = { ...env };
+  for (const key of KEYS) {
+    if (env[key] === undefined) delete process.env[key];
+    else process.env[key] = env[key];
+  }
 });
 
 const at = (...parts: string[]) => join(user, ...parts);
@@ -212,4 +219,44 @@ it('move привязывает память к новой папке, памя�
   expect(cli('move', 'New', busy).out).toContain('файлов: 1');
   expect(existsSync(join(mem, id, 'memory', 'b.md'))).toBe(false);
   expect(existsSync(join(box, 'Busy'))).toBe(true);
+});
+
+it('настройки, изменённые после показа плана, не теряются', () => {
+  profile();
+  const steps = plan(['claude'], 'install');
+  put(at('.claude.json'), JSON.stringify({ numStartups: 6, token: 'new' }));
+  connect(steps);
+  expect(json('.claude.json')).toMatchObject({ numStartups: 6, token: 'new' });
+  expect(json('.claude.json').mcpServers['echo-memory']).toBeTruthy();
+});
+
+it('подключение, упавшее на середине, снимается', () => {
+  profile();
+  const before = text('.config', 'opencode', 'opencode.json');
+  put(at('.config', 'opencode', 'commands'), 'не папка');
+  expect(cli('install', 'opencode', '--yes').out).toContain('⚠ OpenCode');
+  expect(text('.config', 'opencode', 'opencode.json')).toContain('echo-memory');
+  cli('uninstall', '--yes');
+  expect(text('.config', 'opencode', 'opencode.json')).toBe(before);
+});
+
+it('папку плагина Antigravity по ссылке не трогает', () => {
+  profile();
+  const work = folder('work');
+  put(join(work, 'main.ts'), 'работа');
+  folder('user', '.gemini', 'config', 'plugins');
+  symlinkSync(work, at('.gemini', 'config', 'plugins', 'echo-memory'), 'junction');
+  expect(cli('install', 'antigravity', '--yes').out).toContain('ссылка на другую папку');
+  cli('uninstall', 'antigravity', '--yes');
+  expect(readdirSync(work)).toEqual(['main.ts']);
+});
+
+it('config.toml: чужие комментарии и свои ключи пользователя на месте', () => {
+  const table = '[mcp_servers.echo-memory]\ncommand = "node"\nargs = ["a"]';
+  const tail = '# моя модель\n[profiles.x]\nmodel = "y"\n';
+  const source = `[mcp_servers.echo-memory]\ncommand = "old"\nargs = [\n  "b",\n]\nstartup_timeout_sec = 30\n\n${tail}`;
+  const next = editToml(source, table);
+  expect(next).toBe(`${table}\nstartup_timeout_sec = 30\n\n${tail}`);
+  expect(editToml(next, table)).toBe(next);
+  expect(editToml(next, null)).toBe(tail);
 });

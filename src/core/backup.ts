@@ -1,12 +1,15 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { home, readJson, readText, stateDir, withLock, writeAtomic } from './files.ts';
-import { scrub } from './scrub.ts';
+import { scrubFile } from './scrub.ts';
 
 const EVERY_MS = 20 * 3600 * 1000;
+const LOCK_MS = 10 * 60 * 1000;
+const SERVICE = ['.app', '.state', '.legacy'];
 const file = () => join(stateDir(), 'backup.json');
+const repo = () => join(home(), '.git');
 
 export interface BackupState {
   tried?: number;
@@ -16,22 +19,27 @@ export interface BackupState {
 
 export const backupState = (): BackupState => readJson<BackupState>(file()) ?? {};
 
-function git(...args: string[]) {
-  const res = spawnSync('git', ['-C', home(), ...args], {
+function run(name: string, args: string[]) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)));
+  const res = spawnSync('git', args, {
+    cwd: home(),
     encoding: 'utf8',
     timeout: 60000,
     windowsHide: true,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    env: { ...env, GIT_TERMINAL_PROMPT: '0' },
   });
   if (res.status !== 0) {
     const reason = (res.stderr || res.error?.message || '').trim();
-    throw new Error(`git ${args[0]}: ${reason.replace(/\/\/[^@/\s]+@/g, '//')}`);
+    throw new Error(`git ${name}: ${reason.replace(/\/\/[^@/\s]+@/g, '//')}`);
   }
   return res.stdout.trimEnd();
 }
 
+const git = (...args: string[]) =>
+  run(args[0] ?? '', [`--git-dir=${repo()}`, `--work-tree=${home()}`, ...args]);
+
 export function startBackup() {
-  if (!existsSync(join(home(), '.git'))) return;
+  if (!existsSync(repo())) return;
   if (Date.now() - (backupState().tried ?? 0) < EVERY_MS) return;
   const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
   if (!existsSync(cli)) return;
@@ -43,47 +51,84 @@ export function startBackup() {
   }).unref();
 }
 
-const IGNORE = ['.app/', '.state/', '.legacy/', '*.tmp', ''].join('\n');
-
-export function setRemote(url: string) {
-  if (!existsSync(join(home(), '.git'))) git('init', '-q', '-b', 'main');
-  const ignore = join(home(), '.gitignore');
-  if (!existsSync(ignore)) writeAtomic(ignore, IGNORE);
-  scrubFiles(git('ls-files', '-z').split('\0'));
-  const known = git('remote').split('\n').includes('origin');
-  git('remote', known ? 'set-url' : 'add', 'origin', url);
+function hideService() {
+  const path = join(home(), '.gitignore');
+  const text = readText(path) ?? '';
+  const lines = text.split(/\r?\n/);
+  const missing = [...SERVICE.map((d) => `${d}/`), '*.tmp'].filter((l) => !lines.includes(l));
+  if (missing.length) {
+    writeAtomic(path, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${missing.join('\n')}\n`);
+  }
+  git('rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', ...SERVICE);
 }
 
-function scrubFiles(names: string[]) {
-  for (const name of names.filter((f) => f.endsWith('.md'))) {
-    const path = join(home(), name);
-    const text = readText(path);
-    if (text === null) continue;
-    const clean = scrub(text);
-    if (clean !== text) writeAtomic(path, clean);
+function cleanHistory() {
+  const old = join(stateDir(), `history-${Date.now()}`);
+  const had = existsSync(repo());
+  if (had) {
+    mkdirSync(stateDir(), { recursive: true });
+    renameSync(repo(), old);
+  }
+  run('init', ['init', '-q', '-b', 'main', home()]);
+  if (had && existsSync(join(old, 'config'))) {
+    copyFileSync(join(old, 'config'), join(repo(), 'config'));
   }
 }
 
+const scrubAll = (names: string[]) => {
+  for (const name of names) if (name.endsWith('.md')) scrubFile(join(home(), name));
+};
+
+export function setRemote(url: string) {
+  withLock(
+    'backup',
+    () => {
+      const known = existsSync(repo()) && git('remote').split('\n').includes('origin');
+      const same = known && git('remote', 'get-url', 'origin') === url;
+      if (!same || !backupState().pushed) cleanHistory();
+      hideService();
+      scrubAll(git('ls-files', '-z', '-c', '-o', '--exclude-standard').split('\0'));
+      if (!same) git('remote', known ? 'set-url' : 'add', 'origin', url);
+    },
+    LOCK_MS,
+  );
+}
+
+function commit(now: number): boolean {
+  if (!existsSync(repo())) {
+    throw new Error('копия не настроена, включить: backup --remote <адрес приватного репозитория>');
+  }
+  hideService();
+  const changed = git('status', '--porcelain', '-uall', '-z').split('\0');
+  scrubAll(changed.map((l) => l.slice(3)));
+  git('add', '-A');
+  if (git('status', '--porcelain') === '') return false;
+  git('commit', '-q', '-m', `memory: ${new Date(now).toISOString().slice(0, 10)}`);
+  return true;
+}
+
+export const snapshot = (now = Date.now()) => withLock('backup', () => commit(now), LOCK_MS);
+
 export function backup(now = Date.now()): string {
-  return withLock('backup', () => {
-    const before = backupState();
-    const write = (next: BackupState) => writeAtomic(file(), JSON.stringify(next));
-    write({ ...before, tried: now });
-    try {
-      const changed = git('status', '--porcelain', '-uall', '-z').split('\0');
-      scrubFiles(changed.map((l) => l.slice(3)));
-      git('add', '-A');
-      const dirty = git('status', '--porcelain') !== '';
-      if (dirty) git('commit', '-q', '-m', `memory: ${new Date(now).toISOString().slice(0, 10)}`);
-      const remote = git('remote') !== '';
-      if (remote) git('push', '-q', '-u', 'origin', 'HEAD');
-      write({ tried: now, pushed: remote ? now : before.pushed, error: null });
-      const done = dirty ? 'Изменения записаны' : 'Изменений нет';
-      return remote ? `${done}, копия на GitHub свежая` : `${done}, внешняя копия не настроена`;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      write({ ...before, tried: now, error: message });
-      throw error;
-    }
-  });
+  return withLock(
+    'backup',
+    () => {
+      const before = backupState();
+      const write = (next: BackupState) => writeAtomic(file(), JSON.stringify(next));
+      write({ ...before, tried: now });
+      try {
+        const dirty = commit(now);
+        const remote = git('remote') !== '';
+        if (remote) git('push', '-q', '-u', 'origin', 'HEAD');
+        write({ tried: now, pushed: remote ? now : before.pushed, error: null });
+        const done = dirty ? 'Изменения записаны' : 'Изменений нет';
+        return remote ? `${done}, копия на GitHub свежая` : `${done}, внешняя копия не настроена`;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        write({ ...before, tried: now, error: message });
+        throw error;
+      }
+    },
+    LOCK_MS,
+  );
 }

@@ -13,6 +13,7 @@ import {
   dropEmpty,
   installed,
   saveInstalled,
+  willCreate,
 } from './agents/plan.ts';
 import { readJson, stateDir } from './core/files.ts';
 import { same } from './core/registry.ts';
@@ -88,21 +89,22 @@ function each(steps: Step[], run: (step: Step) => void) {
 
 export function connect(steps: Step[]): string {
   const backup = join(stateDir(), 'configs', stamp());
-  each(steps, ({ agent, changes }) => {
-    const created = apply(changes, backup);
+  each(steps, ({ agent }) => {
+    const changes = agent.install(root);
     const now = installed();
     saveInstalled({
       agents: [...new Set([...now.agents, agent.id])],
-      created: [...new Set([...now.created, ...created])],
+      created: [...new Set([...now.created, ...willCreate(changes)])],
     });
+    apply(changes, backup);
   });
   return backup;
 }
 
 export function disconnect(steps: Step[]): string {
   const backup = join(stateDir(), 'configs', stamp());
-  each(steps, ({ agent, changes }) => {
-    apply(changes, backup);
+  each(steps, ({ agent }) => {
+    apply(agent.remove(), backup);
     const now = installed();
     saveInstalled({ ...now, agents: now.agents.filter((id) => id !== agent.id) });
   });

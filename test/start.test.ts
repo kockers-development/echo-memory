@@ -1,8 +1,9 @@
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { locate, register } from '../src/core/registry.ts';
 import { buildStart, START_LIMIT } from '../src/core/start.ts';
-import { folder, memoryOf, put, record, sandbox } from './helpers.ts';
+import { box, folder, memoryOf, put, record, repo, sandbox } from './helpers.ts';
 
 sandbox();
 
@@ -78,4 +79,23 @@ it('черновик не выдаётся за итог сессии', () => {
   const { text } = buildStart(locate(app), null);
   expect(text).toContain('Есть черновик без итога: sessions/2026-12-01_aaaaaaaa.md');
   expect(text).not.toContain('## Последние сессии');
+});
+
+it('сотни закреплённых не раздувают старт', () => {
+  const app = folder('pinned');
+  for (let i = 0; i < 160; i += 1) {
+    record(app, `${'long-name-'.repeat(7)}${i}`, { importance: '3' }, 'Правило. '.repeat(20));
+  }
+  const { text } = buildStart(locate(app), 'abcd1234');
+  expect(text.length).toBeLessThanOrEqual(START_LIMIT);
+  expect(text).toMatch(/и ещё \d+\./);
+});
+
+it('имя папки не превращается в команду', () => {
+  for (const name of ['A', 'B']) register(locate(repo(folder(name), 'https://example.com/x/y')));
+  for (const name of ['A', 'B']) rmSync(join(box, name), { recursive: true });
+  const { text } = buildStart(locate(repo(folder('x$(echo y)'), 'https://example.com/x/y')), null);
+  const hint = /^Похоже на прежний проект.*$/m.exec(text)?.[0];
+  expect(hint).toContain('команда move');
+  expect(hint).not.toContain('$(echo');
 });

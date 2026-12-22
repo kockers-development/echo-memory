@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { readText } from '../core/files.ts';
@@ -7,6 +7,7 @@ import { type Agent, type Change, dropIfPresent, putText, script, skills } from 
 const config = () => join(homedir(), '.gemini', 'config');
 const plugin = () => join(config(), 'plugins', 'echo-memory');
 const isClone = () => existsSync(join(plugin(), '.git'));
+const isLink = () => Boolean(lstatSync(plugin(), { throwIfNoEntry: false })?.isSymbolicLink());
 
 function wanted(root: string): Map<string, string> {
   const files = new Map(
@@ -34,10 +35,13 @@ export const antigravity: Agent = {
   found: () => existsSync(config()),
   install: (root): Change[] => {
     if (isClone()) return [];
+    if (isLink()) {
+      throw new Error(`${plugin()} — ссылка на другую папку. Убери ссылку и повтори install`);
+    }
     const files = [...wanted(root)].map(([name, text]) => ({ path: join(plugin(), name), text }));
     const extra = present().filter((path) => !files.some((f) => f.path === path));
     return [...files.flatMap((f) => putText(f.path, f.text)), ...dropIfPresent(extra)];
   },
-  remove: () => (isClone() ? [] : dropIfPresent(present())),
+  remove: () => (isClone() || isLink() ? [] : dropIfPresent(present())),
   after: 'Antigravity подхватит память в новом диалоге.',
 };

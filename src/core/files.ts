@@ -29,11 +29,25 @@ export function sleep(ms: number) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+const codeOf = (error: unknown) => (error as NodeJS.ErrnoException).code ?? '';
+
+function patiently<T>(run: () => T): T {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return run();
+    } catch (error) {
+      if (attempt >= 5 || !BUSY.has(codeOf(error))) throw error;
+      sleep(20 * (attempt + 1));
+    }
+  }
+}
+
 export function readText(path: string): string | null {
   try {
-    return readFileSync(path, 'utf8');
-  } catch {
-    return null;
+    return patiently(() => readFileSync(path, 'utf8'));
+  } catch (error) {
+    if (codeOf(error) === 'ENOENT' || codeOf(error) === 'ENOTDIR') return null;
+    throw error;
   }
 }
 
@@ -48,22 +62,14 @@ export function writeAtomic(path: string, text: string) {
   const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
   try {
     writeFileSync(tmp, text);
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        renameSync(tmp, path);
-        return;
-      } catch (error) {
-        if (attempt >= 5 || !BUSY.has((error as NodeJS.ErrnoException).code ?? '')) throw error;
-        sleep(20 * (attempt + 1));
-      }
-    }
+    patiently(() => renameSync(tmp, path));
   } catch (error) {
     rmSync(tmp, { force: true });
     throw error;
   }
 }
 
-export function withLock<T>(name: string, run: () => T): T {
+export function withLock<T>(name: string, run: () => T, staleMs = LOCK_STALE_MS): T {
   const lock = join(stateDir(), 'locks', name.replace(/[^\w-]/g, '_'));
   mkdirSync(dirname(lock), { recursive: true });
   const deadline = Date.now() + LOCK_WAIT_MS;
@@ -72,10 +78,9 @@ export function withLock<T>(name: string, run: () => T): T {
       mkdirSync(lock);
       break;
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code ?? '';
-      if (code !== 'EEXIST' && !BUSY.has(code)) throw error;
+      if (codeOf(error) !== 'EEXIST' && !BUSY.has(codeOf(error))) throw error;
       const stat = statSync(lock, { throwIfNoEntry: false });
-      if (stat && Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
+      if (stat && Date.now() - stat.mtimeMs > staleMs) {
         rmSync(lock, { recursive: true, force: true });
         continue;
       }

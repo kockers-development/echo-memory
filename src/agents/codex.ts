@@ -39,28 +39,52 @@ const hooks = (): Record<string, Json> => ({
   SessionEnd: run('SessionEnd', { timeout: 3 }),
 });
 
+const KEY = /^\s*([\w-]+)\s*=/;
 const HEADER = /^\s*\[+\s*([^\]]+?)\s*\]+/;
 const isTable = (line: string, nested: boolean) => {
   const name = HEADER.exec(line)?.[1]?.replace(/["'\s]/g, '');
   return name === `mcp_servers.${NAME}` || (nested && name?.startsWith(`mcp_servers.${NAME}.`));
 };
 
+function userKeys(body: string[], table: string): string[] {
+  const ours = table.split('\n').map((line) => KEY.exec(line)?.[1]);
+  let inArray = false;
+  return body.filter((line) => {
+    if (inArray) {
+      inArray = !/\]\s*(#.*)?$/.test(line);
+      return false;
+    }
+    const key = KEY.exec(line)?.[1];
+    if (!key || !ours.includes(key)) return true;
+    inArray = /=\s*\[[^\]]*$/.test(line);
+    return false;
+  });
+}
+
 export function editToml(source: string, table: string | null): string {
   const eol = source.includes('\r\n') ? '\r\n' : '\n';
   const lines = source.split(/\r?\n/);
   const out: string[] = [];
-  let inside = false;
   let placed = false;
-  for (const line of lines) {
-    if (HEADER.test(line)) {
-      inside = Boolean(isTable(line, table === null));
-      if (inside && table !== null) {
-        out.push(...table.split('\n'), '');
-        placed = true;
-      }
-      if (inside && table === null && out.at(-1) === '') out.pop();
+  for (let i = 0; i < lines.length; ) {
+    const line = lines[i] ?? '';
+    i += 1;
+    if (!isTable(line, table === null)) {
+      out.push(line);
+      continue;
     }
-    if (!inside) out.push(line);
+    const next = lines.findIndex((l, n) => n >= i && HEADER.test(l));
+    const body = lines.slice(i, next < 0 ? lines.length : next);
+    i += body.length;
+    const last = body.findLastIndex((l) => !/^\s*(#.*)?$/.test(l));
+    const after = body.slice(last + 1);
+    if (table === null) {
+      while (after[0]?.trim() === '' && !out.at(-1)?.trim()) after.shift();
+      out.push(...after);
+      continue;
+    }
+    out.push(...table.split('\n'), ...userKeys(body.slice(0, last + 1), table), ...after);
+    placed = true;
   }
   let text = out.join(eol);
   if (table !== null && !placed) {

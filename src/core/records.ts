@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { readText } from './files.ts';
 import { type Fields, field, parse } from './frontmatter.ts';
 
 export const OPEN = '<!-- memory:sessions -->';
@@ -100,12 +101,17 @@ export function noteNames(dir: string): string[] {
 
 export function readNotes(dir: string, limit: number): Note[] {
   const recent = noteNames(dir)
-    .map((name) => ({ name, mtime: statSync(join(dir, 'sessions', name)).mtimeMs }))
+    .flatMap((name) => {
+      const stat = statSync(join(dir, 'sessions', name), { throwIfNoEntry: false });
+      return stat ? [{ name, mtime: stat.mtimeMs }] : [];
+    })
     .sort((a, b) => b.mtime - a.mtime)
     .slice(0, limit + 5);
   const notes: Note[] = [];
   for (const { name, mtime } of recent) {
-    const { fields, body, error } = parse(readFileSync(join(dir, 'sessions', name), 'utf8'));
+    const source = readText(join(dir, 'sessions', name));
+    if (source === null) continue;
+    const { fields, body, error } = parse(source);
     if (error) continue;
     const updated = text(field(fields, 'updated')) || new Date(mtime).toISOString();
     notes.push({
@@ -125,29 +131,58 @@ export function noteLine(note: Note): string {
   return `- [${note.date} — ${note.title}](${note.file})${next}`;
 }
 
+const STRAY = new RegExp(
+  `${OPEN}\\n?(?:- \\[[^\\n]*\\]\\(sessions/[^\\n]*\\n?)*|${CLOSE}\\n?`,
+  'g',
+);
+export const dropSessions = (index: string) => index.replace(STRAY, '');
+
 export function withSessions(index: string, notes: Note[]): string {
   const block = [OPEN, ...notes.map(noteLine), CLOSE].join('\n');
-  const start = index.indexOf(OPEN);
-  const end = index.indexOf(CLOSE, start);
-  if (start >= 0 && end >= 0)
-    return index.slice(0, start) + block + index.slice(end + CLOSE.length);
-  const base = index.trimEnd();
+  const end = index.indexOf(CLOSE);
+  const start = end < 0 ? -1 : index.lastIndexOf(OPEN, end);
+  if (start >= 0) {
+    return (
+      dropSessions(index.slice(0, start)) + block + dropSessions(index.slice(end + CLOSE.length))
+    );
+  }
+  const base = dropSessions(index).trimEnd();
   return `${base}${base ? '\n\n' : ''}${block}\n`;
 }
 
-const FACTS = '## Факты';
+export const FACTS = '## Факты';
+const isEntry = (line: string) =>
+  /^\s*[-*] \[/.test(line) && line.match(/\]\([^)]+\)/g)?.length === 1;
+
+function openingBracket(line: string, end: number): number {
+  let depth = 0;
+  for (let i = end; i >= 0; i -= 1) {
+    if (line[i] === ']') depth += 1;
+    if (line[i] === '[') depth -= 1;
+    if (depth === 0) return i;
+  }
+  return -1;
+}
+
+function relink(line: string, link: string, title: string): string {
+  const end = line.indexOf(link);
+  const start = isEntry(line) ? line.indexOf('[') : openingBracket(line, end);
+  return start < 0 ? line : `${line.slice(0, start)}[${title}${line.slice(end)}`;
+}
 
 export function withRecord(index: string, record: { name: string; title: string; fact: boolean }) {
   const link = `](${record.name}.md)`;
-  const line = `- [${record.title}${link}`;
+  let line = `- [${record.title}${link}`;
   const lines = index.split('\n');
   const at = lines.findIndex((l) => l.includes(link));
   const facts = lines.findIndex((l) => l.trim() === FACTS);
   if (at >= 0) {
     const inFacts =
       facts >= 0 && at > facts && !lines.slice(facts + 1, at).some((l) => /^#/.test(l));
-    if (!record.fact || inFacts) {
-      if (!lines[at]?.includes(record.title)) lines[at] = line;
+    const old = lines[at] ?? '';
+    line = relink(old, link, record.title);
+    if (!record.fact || inFacts || !isEntry(old)) {
+      lines[at] = line;
       return lines.join('\n');
     }
     lines.splice(at, 1);
@@ -168,11 +203,4 @@ export function withRecord(index: string, record: { name: string; title: string;
   while (to > 0 && lines[to - 1]?.trim() === '') to -= 1;
   lines.splice(to, 0, ...(to > 0 && !/^\s*[-*] /.test(lines[to - 1] ?? '') ? ['', line] : [line]));
   return lines.join('\n');
-}
-
-export function withoutRecord(index: string, name: string): string {
-  return index
-    .split('\n')
-    .filter((l) => !(l.includes(`](${name}.md)`) && /^\s*[-*] /.test(l)))
-    .join('\n');
 }

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readText, withLock, writeAtomic } from './files.ts';
 import { parse, stringify } from './frontmatter.ts';
-import { COMPACT, readNotes, withSessions } from './records.ts';
+import { COMPACT, noteNames, readNotes, withSessions } from './records.ts';
 import { scrub } from './scrub.ts';
 import { type State, shortId } from './state.ts';
 import { clip, localDate } from './words.ts';
@@ -16,9 +16,9 @@ export interface NoteBody {
 }
 
 export function notePath(state: State, dir: string, now = new Date()): string {
-  const short = shortId(state.session);
-  if (state.note && existsSync(state.note)) return state.note;
-  return join(dir, 'sessions', `${localDate(now)}_${short}.md`);
+  const end = `_${shortId(state.session)}.md`;
+  const known = noteNames(dir).find((name) => name.endsWith(end));
+  return join(dir, 'sessions', known ?? `${localDate(now)}${end}`);
 }
 
 const compactOf = (body: string) => {
@@ -69,6 +69,7 @@ export function refreshIndex(dir: string, change: (index: string) => string = (i
 }
 
 export function writeDraft(state: State, dir: string, now = new Date()): string | null {
+  if (state.note && existsSync(state.note)) return null;
   if (existsSync(notePath(state, dir, now))) return null;
   const files = state.touched.filter((f) => !/[\\/]\.echo-memory[\\/]/.test(f));
   const recent = state.recent.map(
@@ -92,12 +93,12 @@ export function writeDraft(state: State, dir: string, now = new Date()): string 
 
 export function writeCompact(state: State, dir: string, summary: string, now = new Date()): string {
   const path = notePath(state, dir, now);
-  const text = summary
+  const text = scrub(summary)
     .replace(/<\/?(?:analysis|summary)>/g, '')
     .replace(/^## /gm, '### ')
     .trim()
     .slice(0, COMPACT_LIMIT);
-  const block = scrub(`${COMPACT}\n\n${text}`);
+  const block = `${COMPACT}\n\n${text}`;
   if (existsSync(path)) {
     const old = readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
     const at = old.indexOf(COMPACT);

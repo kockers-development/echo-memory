@@ -1,6 +1,7 @@
-import { existsSync, readdirSync, readFileSync, renameSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { firstCommit } from '../src/core/git.ts';
 import { moveMemory } from '../src/core/move.ts';
 import {
   changeProjects,
@@ -203,4 +204,66 @@ describe('перенос памяти', () => {
     expect(existsSync(join(memoryOf(old), 'two.md'))).toBe(false);
     expect(loadProjects()).toHaveLength(2);
   });
+});
+
+describe('чья память', () => {
+  it('новая папка с тем же ключом не получает память удалённой', () => {
+    const gone = folder('Кеш');
+    record(gone, 'one');
+    const { id } = register(locate(gone));
+    rmSync(gone, { recursive: true });
+    const place = locate(folder('Дом'));
+    expect(place.project).toBeNull();
+    expect(place.id).not.toBe(id);
+    expect(loadProjects()).toMatchObject([{ path: gone }]);
+  });
+
+  it('настоящее имя важнее прежнего', () => {
+    const alpha = repo(folder('Alpha'));
+    const old = register(locate(alpha));
+    renameSync(alpha, join(box, 'Beta'));
+    expect(locate(join(box, 'Beta')).id).toBe(old.id);
+    expect(findProject('Alpha')?.id).toBe(old.id);
+    const fresh = register(locate(folder('Alpha')));
+    expect(fresh.id).not.toBe(old.id);
+    expect(findProject('Alpha')?.id).toBe(fresh.id);
+    expect(findProject('Beta')?.id).toBe(old.id);
+  });
+
+  it('тёзок не угадывает, а перечисляет', () => {
+    const one = register(locate(folder('one', 'app')));
+    register(locate(folder('two', 'app')));
+    expect(() => findProject('app')).toThrow('one/app, two/app');
+    expect(findProject('one/app')?.id).toBe(one.id);
+    expect(findProject((one.path ?? '').replaceAll('\\', '/'))?.id).toBe(one.id);
+  });
+
+  it('git спрашивает о папке один раз', () => {
+    const app = repo(folder('app'));
+    const first = firstCommit(app);
+    expect(first).toMatch(/^[0-9a-f]{40}$/);
+    rmSync(join(app, '.git'), { recursive: true });
+    expect(firstCommit(app)).toBe(first);
+  });
+});
+
+it('при слиянии строки индекса обеих папок остаются', () => {
+  const old = join(box, 'Old');
+  const next = folder('Next');
+  record(old, 'one');
+  record(next, 'two');
+  put(
+    join(memoryOf(next), 'MEMORY.md'),
+    '# Память\n\nСвоё правило.\n\n- [Две](two.md) — пояснение\n\n<!-- memory:sessions -->\n- [2026-01-02 — Итог](sessions/a.md)\n<!-- /memory:sessions -->\n',
+  );
+  scan();
+  const project = findProject('Old');
+  if (!project) throw new Error('нет Old');
+  moveMemory(project, next);
+  const index = readFileSync(join(memoryOf(old), 'MEMORY.md'), 'utf8');
+  expect(index).toContain('Своё правило.');
+  expect(index).toContain('](two.md) — пояснение');
+  expect(index.match(/two\.md/g)).toHaveLength(1);
+  expect(index.match(/<!-- memory:sessions -->/g)).toHaveLength(1);
+  expect(index).not.toContain('sessions/a.md');
 });
