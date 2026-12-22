@@ -1,0 +1,12 @@
+node_modules/
+.agents/planning/
+.claude/
+.tmp/
+coverage/
+desktop.ini
+Thumbs.db
+.DS_Store
+*.log
+*.tmp
+.env
+.env.*

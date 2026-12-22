@@ -1,0 +1,267 @@
+import { fileURLToPath } from 'node:url';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import pkg from '../package.json' with { type: 'json' };
+import { render } from './agents/render.ts';
+import { handle } from './core/events.ts';
+import { home, logError } from './core/files.ts';
+import { readIds } from './core/read.ts';
+import {
+  findProject,
+  inside,
+  loadProjects,
+  locate,
+  neighbours,
+  type Project,
+  placeOf,
+  same,
+} from './core/registry.ts';
+import { KINDS, type SaveInput, save } from './core/save.ts';
+import { forget, type Hit, search } from './core/search.ts';
+import { buildStart } from './core/start.ts';
+import { findState, loadState, type State, shortId } from './core/state.ts';
+
+const IDLE_MS = 5 * 60 * 1000;
+const text = (description: string) => ({ type: 'string', description });
+
+const TOOLS = [
+  {
+    name: 'memory_search',
+    description:
+      'Поиск по памяти проектов: прошлые решения, грабли, исправления, итоги сессий. Вызывай до ответа о прошлой работе и перед тем, как разбираться в знакомой проблеме заново. Возвращает до 8 строк с id — нужные открой через memory_read.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: text('2–6 значимых слов, русских или английских'),
+        scope: text(
+          'Пусто — текущий проект и папки выше. Имя проекта — только он. "all" — вся память с архивом',
+        ),
+      },
+      required: ['query'],
+    },
+    annotations: { readOnlyHint: true },
+    _meta: { 'anthropic/alwaysLoad': true },
+  },
+  {
+    name: 'memory_read',
+    description: 'Записи памяти целиком по id из memory_search или из индекса на старте.',
+    inputSchema: {
+      type: 'object',
+      properties: { ids: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 10 } },
+      required: ['ids'],
+    },
+    annotations: { readOnlyHint: true },
+    _meta: { 'anthropic/alwaysLoad': true },
+  },
+  {
+    name: 'memory_save',
+    description: `Сохранить итог сессии и новые записи одним вызовом. Вызывай по служебной подсказке или по просьбе пользователя.
+session — итог всей сессии, конкретно: файлы, решения, причины. Повторный вызов заменяет итог.
+records — только знание, которое пригодится потом и которого нет в коде, git, README и правилах проекта. Нечего записать — не передавай. Виды: decision — выбор и причина; gotcha — неочевидное поведение; bugfix — корень бага и исправление; feature — что появилось и где искать; discovery — факт о коде, окружении или людях.
+Запись с тем же name заменяется: передай полный новый текст. Прежде чем заводить новую, посмотри, нет ли похожей в индексе. Пиши по-русски, без паролей и токенов.`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        session: {
+          type: 'object',
+          properties: {
+            id: text('Идентификатор сессии из подсказки или из стартового текста памяти'),
+            title: text('Суть сессии, до 80 символов'),
+            request: text('Что просил пользователь'),
+            learned: text('Что выяснили'),
+            done: text('Что сделано'),
+            next: text('С чего продолжить; первая строка попадёт в старт следующей сессии'),
+          },
+          required: ['id', 'title', 'done', 'next'],
+        },
+        records: {
+          type: 'array',
+          maxItems: 12,
+          items: {
+            type: 'object',
+            properties: {
+              name: text('Имя файла: латиница, kebab-case'),
+              title: text('Одна строка: по ней решают, читать ли запись'),
+              body: text('Факт. Для decision, gotcha и bugfix — ещё почему и как применять'),
+              kind: { type: 'string', enum: [...KINDS] },
+              type: {
+                type: 'string',
+                enum: ['project', 'user', 'feedback', 'reference'],
+                description: 'feedback — правило от пользователя; по умолчанию project',
+              },
+              files: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'Пути от корня проекта, если запись про конкретные файлы',
+              },
+              pinned: {
+                type: 'boolean',
+                description: 'Показывать целиком в каждой сессии. Только по просьбе пользователя',
+              },
+            },
+            required: ['name', 'title', 'body', 'kind'],
+          },
+        },
+        project: text('Имя другого проекта, если сохраняешь не в текущий'),
+      },
+    },
+    _meta: { 'anthropic/alwaysLoad': true },
+  },
+  {
+    name: 'memory_start',
+    description:
+      'Стартовый текст памяти: карта соседних проектов, закреплённые записи, последние сессии, индекс. Для другого проекта или если в начале сессии память не пришла.',
+    inputSchema: {
+      type: 'object',
+      properties: { project: text('Имя проекта или путь к папке. Пусто — текущий') },
+    },
+    annotations: { readOnlyHint: true },
+  },
+];
+
+const server = new Server(
+  { name: 'echo-memory', version: pkg.version },
+  {
+    capabilities: { tools: {} },
+    instructions:
+      'Память проектов пользователя, общая для всех его агентов. Вопрос о прошлой работе или знакомая проблема — сначала memory_search.',
+  },
+);
+
+let session: string | null = null;
+let root: string | null = null;
+
+async function projectDir(): Promise<string> {
+  if (session) {
+    const state = findState(session);
+    if (state?.cwd) return state.cwd;
+  }
+  if (root) return root;
+  const own = fileURLToPath(new URL('..', import.meta.url));
+  let dir = process.env.CLAUDE_PROJECT_DIR || null;
+  if (!dir && server.getClientCapabilities()?.roots) {
+    try {
+      const { roots } = await server.listRoots(undefined, { timeout: 2000 });
+      const uri = roots.find((r) => r.uri.startsWith('file:'))?.uri;
+      if (uri) dir = fileURLToPath(uri);
+    } catch (error) {
+      logError('roots', error);
+    }
+  }
+  const cwd = process.cwd();
+  if (!dir && !same(own, cwd) && !inside(own, cwd) && !inside(home(), cwd)) dir = cwd;
+  root = dir;
+  return dir ?? cwd;
+}
+
+let timer: NodeJS.Timeout | undefined;
+function idle() {
+  clearTimeout(timer);
+  timer = setTimeout(forget, IDLE_MS);
+  timer.unref();
+}
+
+function show(hits: Hit[]): string {
+  return hits
+    .map((h) => {
+      const meta = [h.kind, h.date].filter(Boolean).join(', ');
+      return `${h.id} — ${h.title} (${meta})${h.snippet ? `\n  ${h.snippet}` : ''}`;
+    })
+    .join('\n');
+}
+
+async function find(query: string, scope: string): Promise<string> {
+  idle();
+  const all = loadProjects();
+  if (scope && scope !== 'all') {
+    const project = findProject(scope, all);
+    if (!project) return `Проекта «${scope}» в памяти нет. Попробуй scope: "all".`;
+    const hits = search({ text: query, projects: [project] });
+    return hits.length ? show(hits) : `В памяти «${scope}» ничего не найдено.`;
+  }
+  const place = locate(await projectDir());
+  const own = place.project?.id ?? null;
+  if (scope !== 'all') {
+    const near = [place.project, ...neighbours(place, all).up].filter(
+      (p): p is Project => p !== null,
+    );
+    const hits = search({ text: query, projects: near, own });
+    if (hits.length) return show(hits);
+  }
+  const hits = search({ text: query, projects: all, own });
+  if (!hits.length) return 'Ничего не найдено. Попробуй другие слова.';
+  return scope === 'all'
+    ? show(hits)
+    : `В этом проекте и выше пусто, нашлось в других:\n${show(hits)}`;
+}
+
+async function currentState(id: string | undefined): Promise<State> {
+  const known = id ? findState(id) : null;
+  if (known) return known;
+  const cwd = await projectDir();
+  const client = server.getClientVersion()?.name ?? 'unknown';
+  return loadState(id || `${client}-${process.pid}-${Date.now()}`, client, cwd);
+}
+
+async function call(name: string, args: Record<string, unknown>): Promise<string> {
+  const str = (key: string) => (typeof args[key] === 'string' ? (args[key] as string).trim() : '');
+  if (name === 'memory_search') return find(str('query'), str('scope'));
+  if (name === 'memory_read') {
+    const ids = Array.isArray(args.ids) ? args.ids.map(String) : [];
+    return readIds(ids, locate(await projectDir()).project?.id ?? null);
+  }
+  if (name === 'memory_save') {
+    const input = args as SaveInput;
+    const state = await currentState(input.session?.id ?? session ?? undefined);
+    return save(input, state);
+  }
+  if (name === 'memory_start') {
+    const query = str('project');
+    if (!query) return buildStart(locate(await projectDir()), session).text;
+    const project = findProject(query);
+    if (project) return buildStart(placeOf(project), session).text;
+    if (/[\\/]/.test(query)) return buildStart(locate(query), session).text;
+    const names = loadProjects()
+      .filter((p) => p.status !== 'archived')
+      .map((p) => p.name ?? p.path?.split(/[\\/]/).at(-1) ?? p.id);
+    return `Проекта «${query}» в памяти нет. Есть: ${names.join(', ')}.`;
+  }
+  throw new Error(`нет инструмента ${name}`);
+}
+
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
+
+server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+  const args = params.arguments ?? {};
+  if (params.name === 'hook') {
+    let out = '{}';
+    try {
+      const get = (key: string) => (typeof args[key] === 'string' ? (args[key] as string) : '');
+      const event = get('event');
+      const result = handle(event, {
+        agent: get('agent'),
+        session: get('session'),
+        cwd: get('cwd'),
+        prompt: get('prompt'),
+        transcript: get('transcript'),
+        file: get('file'),
+        subagent: get('subagent') !== '',
+      });
+      session = shortId(get('session'));
+      out = JSON.stringify(render(get('agent'), get('name'), result) ?? {});
+    } catch (error) {
+      logError('hook-tool', error);
+    }
+    return { content: [{ type: 'text', text: out }] };
+  }
+  try {
+    return { content: [{ type: 'text', text: await call(params.name, args) }] };
+  } catch (error) {
+    logError(params.name, error);
+    const message = error instanceof Error ? error.message : String(error);
+    return { isError: true, content: [{ type: 'text', text: message }] };
+  }
+});
+
+await server.connect(new StdioServerTransport());

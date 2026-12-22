@@ -1,0 +1,81 @@
+import { join } from 'node:path';
+import { expect, it } from 'vitest';
+import { locate, register } from '../src/core/registry.ts';
+import { buildStart, START_LIMIT } from '../src/core/start.ts';
+import { folder, memoryOf, put, record, sandbox } from './helpers.ts';
+
+sandbox();
+
+const note = (description: string, next: string, capture = 'agent') =>
+  `---\nname: s\ndescription: ${description}\nmetadata:\n  capture: ${capture}\n---\n\n## Дальше\n\n${next}\n`;
+
+it('пустая память — короткий текст без ошибок', () => {
+  const { text, status } = buildStart(locate(folder('empty')), 'abcd1234');
+  expect(text).toContain('Своих записей пока нет');
+  expect(status).toContain('пока пусто');
+});
+
+it('в старте есть индекс, закреплённые целиком, последняя сессия и следующий шаг', () => {
+  const app = folder('app');
+  record(app, 'rule', { importance: '3', description: 'Правило' }, 'Полный текст правила');
+  record(app, 'fact', { description: 'Факт про кеш' }, 'Скрытое тело');
+  put(
+    join(memoryOf(app), 'sessions', '2026-12-01_aaaaaaaa.md'),
+    note('Делали кеш', 'Проверить TTL'),
+  );
+  const { text } = buildStart(locate(app), 'abcd1234');
+  expect(text).toContain('Полный текст правила');
+  expect(text).toContain('- fact: Факт про кеш');
+  expect(text).not.toContain('Скрытое тело');
+  expect(text).toContain('Делали кеш → дальше: Проверить TTL');
+  expect(text).toContain('session.id: "abcd1234"');
+});
+
+it('большая память укладывается в лимит и честно говорит об остатке', () => {
+  const app = folder('big');
+  for (let i = 0; i < 200; i += 1) {
+    record(app, `record-${i}`, { description: `Описание ${'слово '.repeat(20)}${i}` });
+  }
+  for (let i = 0; i < 6; i += 1) {
+    record(app, `pinned-${i}`, { importance: '3' }, 'Правило. '.repeat(250));
+  }
+  const { text, status } = buildStart(locate(app), 'abcd1234');
+  expect(text.length).toBeLessThanOrEqual(START_LIMIT);
+  expect(text).toMatch(/Ещё \d+ запис/);
+  expect(text).toMatch(/не поместилось — прочитай через memory_read: pinned-/);
+  expect(status).toContain('⚠');
+});
+
+it('свежий факт важнее старого наблюдения', () => {
+  const app = folder('order');
+  record(app, 'aaa-old', { updated: '2020-01-01' });
+  record(app, 'zzz-fact', { status: 'fact', seen: '3', updated: new Date().toISOString() });
+  const { text } = buildStart(locate(app), null);
+  expect(text.indexOf('zzz-fact')).toBeLessThan(text.indexOf('aaa-old'));
+});
+
+it('карта показывает соседние памяти в обе стороны', () => {
+  const group = folder('Group');
+  const inner = folder('Group', 'Inner');
+  put(join(inner, 'package.json'), '{}');
+  record(group, 'g');
+  record(inner, 'a');
+  record(inner, 'b');
+  register(locate(group));
+  register(locate(inner));
+  expect(buildStart(locate(inner), null).text).toContain('Выше: Group (1 запись)');
+  const up = buildStart(locate(group), null).text;
+  expect(up).toContain('Inner (2)');
+  expect(up).toContain('memory_start(project: "Inner")');
+});
+
+it('черновик не выдаётся за итог сессии', () => {
+  const app = folder('draft');
+  put(
+    join(memoryOf(app), 'sessions', '2026-12-01_aaaaaaaa.md'),
+    note('Черновик: запрос', '—', 'extractive'),
+  );
+  const { text } = buildStart(locate(app), null);
+  expect(text).toContain('Есть черновик без итога: sessions/2026-12-01_aaaaaaaa.md');
+  expect(text).not.toContain('## Последние сессии');
+});

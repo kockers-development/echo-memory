@@ -1,0 +1,15 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "echo-memory",
+  "displayName": "Echo Memory",
+  "version": "0.6.0",
+  "description": "Общая память проектов: решения, грабли и итоги сессий, одни на Claude Code, Antigravity, OpenCode и Codex",
+  "logo": "assets/logo.svg",
+  "author": { "name": "Kockers Development", "url": "https://github.com/kockers-development" },
+  "homepage": "https://github.com/kockers-development/echo-memory",
+  "repository": "https://github.com/kockers-development/echo-memory",
+  "license": "MIT",
+  "skills": "skills",
+  "hooks": "hooks.json",
+  "keywords": ["memory", "mcp", "hooks", "context", "sessions"]
+}

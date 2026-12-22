@@ -1,0 +1,118 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { readText, withLock, writeAtomic } from './files.ts';
+import { parse, stringify } from './frontmatter.ts';
+import { COMPACT, readNotes, withSessions } from './records.ts';
+import { scrub } from './scrub.ts';
+import { type State, shortId } from './state.ts';
+import { clip, localDate } from './words.ts';
+
+const COMPACT_LIMIT = 20000;
+
+export interface NoteBody {
+  title: string;
+  capture: 'agent' | 'extractive' | 'compact';
+  sections: [string, string][];
+}
+
+export function notePath(state: State, dir: string, now = new Date()): string {
+  const short = shortId(state.session);
+  if (state.note && existsSync(state.note)) return state.note;
+  return join(dir, 'sessions', `${localDate(now)}_${short}.md`);
+}
+
+const compactOf = (body: string) => {
+  const at = body.indexOf(COMPACT);
+  return at >= 0 ? body.slice(at).trim() : '';
+};
+
+export function writeNote(state: State, dir: string, note: NoteBody, now = new Date()): string {
+  const path = notePath(state, dir, now);
+  const old = readText(path);
+  const kept = old && !note.sections.some(([h]) => h === COMPACT) ? compactOf(parse(old).body) : '';
+  const body = [
+    ...note.sections.map(([head, text]) => `${head}\n\n${text.trim() || '—'}`),
+    ...(kept ? [kept] : []),
+  ].join('\n\n');
+  const text = stringify(
+    {
+      name: `session-${shortId(state.session)}`,
+      description: clip(note.title, 100),
+      metadata: {
+        type: 'project',
+        session_id: state.session,
+        agent: state.agent || 'unknown',
+        capture: note.capture,
+        updated: now.toISOString(),
+      },
+    },
+    body,
+  );
+  writeAtomic(path, scrub(text));
+  state.note = path;
+  return path;
+}
+
+export function refreshIndex(dir: string, change: (index: string) => string = (i) => i) {
+  withLock(`index-${dir}`, () => {
+    const path = join(dir, 'MEMORY.md');
+    const before = readText(path);
+    const base = (before ?? '# Память\n').replace(/\r\n/g, '\n');
+    const after = withSessions(
+      change(base),
+      readNotes(dir, 10)
+        .filter((n) => !n.draft)
+        .slice(0, 3),
+    );
+    if (after !== before) writeAtomic(path, after);
+  });
+}
+
+export function writeDraft(state: State, dir: string, now = new Date()): string | null {
+  if (existsSync(notePath(state, dir, now))) return null;
+  const files = state.touched.filter((f) => !/[\\/]\.echo-memory[\\/]/.test(f));
+  const recent = state.recent.map(
+    (t) => `- **${t.role === 'user' ? 'Пользователь' : 'Агент'}:** ${t.text.replace(/\s+/g, ' ')}`,
+  );
+  return writeNote(
+    state,
+    dir,
+    {
+      title: `Черновик: ${clip((state.first ?? 'сессия без итога').split('\n')[0] ?? '', 80)}`,
+      capture: 'extractive',
+      sections: [
+        ['## Первый запрос', state.first ?? ''],
+        ['## Последние реплики', recent.join('\n')],
+        ['## Тронутые файлы', files.map((f) => `- \`${f}\``).join('\n')],
+      ],
+    },
+    now,
+  );
+}
+
+export function writeCompact(state: State, dir: string, summary: string, now = new Date()): string {
+  const path = notePath(state, dir, now);
+  const text = summary
+    .replace(/<\/?(?:analysis|summary)>/g, '')
+    .replace(/^## /gm, '### ')
+    .trim()
+    .slice(0, COMPACT_LIMIT);
+  const block = scrub(`${COMPACT}\n\n${text}`);
+  if (existsSync(path)) {
+    const old = readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+    const at = old.indexOf(COMPACT);
+    writeAtomic(path, `${(at >= 0 ? old.slice(0, at) : old).trimEnd()}\n\n${block}\n`);
+    state.note = path;
+    return path;
+  }
+  return writeNote(
+    state,
+    dir,
+    {
+      title: (state.first ?? 'Сводка при сжатии').split('\n')[0] ?? '',
+      capture: 'compact',
+      sections: [[COMPACT, block.slice(COMPACT.length)]],
+    },
+    now,
+  );
+}
