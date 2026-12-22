@@ -8,6 +8,8 @@ import { scrubFile } from './scrub.ts';
 const EVERY_MS = 20 * 3600 * 1000;
 const LOCK_MS = 10 * 60 * 1000;
 const SERVICE = ['.app', '.state', '.legacy'];
+const REDIRECTS =
+  /^GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE)$/i;
 const file = () => join(stateDir(), 'backup.json');
 const repo = () => join(home(), '.git');
 
@@ -20,7 +22,7 @@ export interface BackupState {
 export const backupState = (): BackupState => readJson<BackupState>(file()) ?? {};
 
 function run(name: string, args: string[]) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !REDIRECTS.test(k)));
   const res = spawnSync('git', args, {
     cwd: home(),
     encoding: 'utf8',
@@ -62,7 +64,7 @@ function hideService() {
   git('rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', ...SERVICE);
 }
 
-function cleanHistory() {
+function cleanHistory(): string | null {
   const old = join(stateDir(), `history-${Date.now()}`);
   const had = existsSync(repo());
   if (had) {
@@ -73,22 +75,23 @@ function cleanHistory() {
   if (had && existsSync(join(old, 'config'))) {
     copyFileSync(join(old, 'config'), join(repo(), 'config'));
   }
+  return had ? old : null;
 }
 
 const scrubAll = (names: string[]) => {
   for (const name of names) if (name.endsWith('.md')) scrubFile(join(home(), name));
 };
 
-export function setRemote(url: string) {
-  withLock(
+export function setRemote(url: string): string | null {
+  return withLock(
     'backup',
     () => {
       const known = existsSync(repo()) && git('remote').split('\n').includes('origin');
-      const same = known && git('remote', 'get-url', 'origin') === url;
-      if (!same || !backupState().pushed) cleanHistory();
+      const old = backupState().pushed && existsSync(repo()) ? null : cleanHistory();
       hideService();
       scrubAll(git('ls-files', '-z', '-c', '-o', '--exclude-standard').split('\0'));
-      if (!same) git('remote', known ? 'set-url' : 'add', 'origin', url);
+      git('remote', known ? 'set-url' : 'add', 'origin', url);
+      return old;
     },
     LOCK_MS,
   );

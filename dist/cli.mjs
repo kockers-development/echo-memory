@@ -868,7 +868,8 @@ import { join as join11 } from "node:path";
 // src/core/scrub.ts
 import { basename as basename3, join as join10 } from "node:path";
 var R = "[REDACTED]";
-var LETTERS_AND_DIGITS = "(?=[\"'`]?[^\\s\"'`,;]*\\d)(?=[\"'`]?[^\\s\"'`,;]*[a-z])";
+var VALUE_WITH = (what) => `(?="[^"\\n]*${what}|'[^'\\n]*${what}|\`?[^\\s"'\`,;]*${what})`;
+var LETTERS_AND_DIGITS = VALUE_WITH("\\d") + VALUE_WITH("[a-z]");
 var assigned = (names, value) => new RegExp(
   `((?<![\\p{L}\\d])[\\w-]{0,40}(?:${names})["'\`]?\\s*[:=]\\s*)${value}(?!["'\`]?(?:[<$%{*•[]|true\\b|false\\b|null\\b|undefined\\b))(?:"[^"\\n\\u0400-\\u04ff]{4,}"|'[^'\\n\\u0400-\\u04ff]{4,}'|["'\`]?[^\\s"'\`,;\\u0400-\\u04ff]{4,}["'\`]?)`,
   "giu"
@@ -922,11 +923,12 @@ function scrubFile(path, now = /* @__PURE__ */ new Date()) {
 var EVERY_MS = 20 * 3600 * 1e3;
 var LOCK_MS = 10 * 60 * 1e3;
 var SERVICE = [".app", ".state", ".legacy"];
+var REDIRECTS = /^GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE)$/i;
 var file3 = () => join11(stateDir(), "backup.json");
 var repo = () => join11(home(), ".git");
 var backupState = () => readJson(file3()) ?? {};
 function run3(name, args2) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !REDIRECTS.test(k)));
   const res = spawnSync2("git", args2, {
     cwd: home(),
     encoding: "utf8",
@@ -963,20 +965,21 @@ function cleanHistory() {
   if (had && existsSync10(join11(old, "config"))) {
     copyFileSync(join11(old, "config"), join11(repo(), "config"));
   }
+  return had ? old : null;
 }
 var scrubAll = (names) => {
   for (const name of names) if (name.endsWith(".md")) scrubFile(join11(home(), name));
 };
 function setRemote(url) {
-  withLock(
+  return withLock(
     "backup",
     () => {
       const known = existsSync10(repo()) && git("remote").split("\n").includes("origin");
-      const same2 = known && git("remote", "get-url", "origin") === url;
-      if (!same2 || !backupState().pushed) cleanHistory();
+      const old = backupState().pushed && existsSync10(repo()) ? null : cleanHistory();
       hideService();
       scrubAll(git("ls-files", "-z", "-c", "-o", "--exclude-standard").split("\0"));
-      if (!same2) git("remote", known ? "set-url" : "add", "origin", url);
+      git("remote", known ? "set-url" : "add", "origin", url);
+      return old;
     },
     LOCK_MS
   );
@@ -1989,7 +1992,11 @@ var commands3 = {
     if (checks.some((c) => c.ok === false)) process.exitCode = 1;
   },
   backup() {
-    if (values.remote) setRemote(values.remote);
+    const old = values.remote ? setRemote(values.remote) : null;
+    if (old) {
+      say(`Прежняя история могла хранить пароли, наружу она не уйдёт. Лежит здесь: ${old}`);
+      say("Не нужна — удали эту папку");
+    }
     say(backup());
   }
 };

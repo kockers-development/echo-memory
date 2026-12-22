@@ -204,7 +204,11 @@ const commands: Record<string, () => unknown> = {
     if (checks.some((c) => c.ok === false)) process.exitCode = 1;
   },
   backup() {
-    if (values.remote) setRemote(values.remote);
+    const old = values.remote ? setRemote(values.remote) : null;
+    if (old) {
+      say(`Прежняя история могла хранить пароли, наружу она не уйдёт. Лежит здесь: ${old}`);
+      say('Не нужна — удали эту папку');
+    }
     say(backup());
   },
 };

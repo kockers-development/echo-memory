@@ -123,11 +123,8 @@ function end(input: HookInput): HookOutput {
   catchUp(state, input.transcript);
   saveState(state);
   if (!state.edited && state.prompts < FIRST_ASK) return {};
-  const place = locate(state.cwd);
-  if (writeDraft(state, place.dir)) {
-    register(place);
-    saveState(state);
-  }
+  const dir = memoryDir(register(locate(state.cwd)).id);
+  if (writeDraft(state, dir)) saveState(state);
   return {};
 }
 

@@ -2,7 +2,9 @@ import { basename, join } from 'node:path';
 import { readText, stateDir, writeAtomic } from './files.ts';
 
 const R = '[REDACTED]';
-const LETTERS_AND_DIGITS = '(?=["\'`]?[^\\s"\'`,;]*\\d)(?=["\'`]?[^\\s"\'`,;]*[a-z])';
+const VALUE_WITH = (what: string) =>
+  `(?="[^"\\n]*${what}|'[^'\\n]*${what}|\`?[^\\s"'\`,;]*${what})`;
+const LETTERS_AND_DIGITS = VALUE_WITH('\\d') + VALUE_WITH('[a-z]');
 
 const assigned = (names: string, value: string) =>
   new RegExp(

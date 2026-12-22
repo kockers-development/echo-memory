@@ -109,7 +109,8 @@ function logError(where, error) {
 // src/core/scrub.ts
 import { basename, join as join2 } from "node:path";
 var R = "[REDACTED]";
-var LETTERS_AND_DIGITS = "(?=[\"'`]?[^\\s\"'`,;]*\\d)(?=[\"'`]?[^\\s\"'`,;]*[a-z])";
+var VALUE_WITH = (what) => `(?="[^"\\n]*${what}|'[^'\\n]*${what}|\`?[^\\s"'\`,;]*${what})`;
+var LETTERS_AND_DIGITS = VALUE_WITH("\\d") + VALUE_WITH("[a-z]");
 var assigned = (names, value) => new RegExp(
   `((?<![\\p{L}\\d])[\\w-]{0,40}(?:${names})["'\`]?\\s*[:=]\\s*)${value}(?!["'\`]?(?:[<$%{*•[]|true\\b|false\\b|null\\b|undefined\\b))(?:"[^"\\n\\u0400-\\u04ff]{4,}"|'[^'\\n\\u0400-\\u04ff]{4,}'|["'\`]?[^\\s"'\`,;\\u0400-\\u04ff]{4,}["'\`]?)`,
   "giu"
@@ -1273,11 +1274,8 @@ function end(input) {
   catchUp(state, input.transcript);
   saveState(state);
   if (!state.edited && state.prompts < FIRST_ASK) return {};
-  const place = locate(state.cwd);
-  if (writeDraft(state, place.dir)) {
-    register(place);
-    saveState(state);
-  }
+  const dir2 = memoryDir(register(locate(state.cwd)).id);
+  if (writeDraft(state, dir2)) saveState(state);
   return {};
 }
 function compact(input) {

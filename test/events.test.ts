@@ -176,3 +176,12 @@ it('от огромной переписки читается только хв�
   expect(entries).toEqual([{ n: 3 }]);
   expect(offset).toBe(statSync(path).size);
 });
+
+it('черновик не попадает к соседу с тем же ключом', () => {
+  const [a, b] = [folder('a b'), folder('a-b')];
+  register(locate(a));
+  handle('edit', input(b, { file: join(b, 'x.ts') }));
+  handle('end', input(b));
+  expect(() => notes(a)).toThrow();
+  expect(readdirSync(join(locate(b).dir, 'sessions'))).toHaveLength(1);
+});

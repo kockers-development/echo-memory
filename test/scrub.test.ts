@@ -44,6 +44,7 @@ it.each([
   `secretKey: "${value}"`,
   `DB_PASS=${value}`,
   `PASSWORD_PROD=${value}`,
+  `DB_PASS="my long ${value}"`,
   `Authorization: Bearer ${value}`,
   `curl -H 'authorization: basic ${value}'`,
   `redis://:${value}@host:6379`,

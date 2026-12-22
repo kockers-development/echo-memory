@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { backup, backupState, setRemote } from '../src/core/backup.ts';
+import { backup, backupState, setRemote, snapshot } from '../src/core/backup.ts';
 import { moveMemory } from '../src/core/move.ts';
 import { findProject } from '../src/core/registry.ts';
 import { scan } from '../src/core/scan.ts';
@@ -97,4 +97,33 @@ it('перенос памяти не ждёт сеть', () => {
   if (!old) throw new Error('нет Old');
   expect(moveMemory(old, next)).toBe(1);
   expect(git(mem, 'log', '--oneline').split('\n')).toHaveLength(1);
+});
+
+it('смена адреса после отправки продолжает ту же историю', () => {
+  record(folder('app'), 'one');
+  const remote = bare();
+  setRemote(remote);
+  identity();
+  backup();
+  record(folder('app'), 'two');
+  expect(setRemote(remote.replaceAll('\\', '/'))).toBeNull();
+  expect(backup()).toContain('копия на GitHub свежая');
+  expect(git(remote, 'log', '--oneline', 'main').split('\n')).toHaveLength(2);
+});
+
+it('чужой GIT_DIR не уводит копию, настройки доступа остаются', () => {
+  record(folder('app'), 'one');
+  const alien = bare();
+  setRemote(join(box, 'nowhere.git'));
+  identity();
+  process.env.GIT_DIR = alien;
+  process.env.GIT_CONFIG_COUNT = '1';
+  process.env.GIT_CONFIG_KEY_0 = 'user.name';
+  process.env.GIT_CONFIG_VALUE_0 = 'из окружения';
+  try {
+    snapshot();
+  } finally {
+    for (const key of Object.keys(process.env)) if (/^GIT_/.test(key)) delete process.env[key];
+  }
+  expect(git(mem, 'log', '-1', '--format=%an')).toBe('из окружения');
 });
