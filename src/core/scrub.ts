@@ -1,5 +1,11 @@
 const R = '[REDACTED]';
 
+const assigned = (names: string, value: string) =>
+  new RegExp(
+    `((?<![\\p{L}\\d])[\\w-]*(?:${names})["'\`]?\\s*[:=]\\s*)${value}(?!["'\`]?(?:[<$%{*•[]|true\\b|false\\b|null\\b|undefined\\b))["'\`]?[^\\s"'\`,;\\u0400-\\u04ff]{4,}["'\`]?`,
+    'giu',
+  );
+
 const PATTERNS: [RegExp, string][] = [
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, R],
   [/<private>[\s\S]*?<\/private>/gi, R],
@@ -10,10 +16,9 @@ const PATTERNS: [RegExp, string][] = [
   [/\bAKIA[0-9A-Z]{16}\b/g, R],
   [/\bAIza[0-9A-Za-z_-]{30,}/g, R],
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, R],
-  [
-    /\b((?:password|passwd|secret|token|api[_-]?key)["']?\s*[:=]\s*)["']?[^\s"'`,;]{4,}["']?/gi,
-    `$1${R}`,
-  ],
+  [/\b([a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)(?![<$%{*•[])[^\s/@]+(?=@)/gi, `$1${R}`],
+  [assigned('password|passwd|secret|api[_-]?key|private[_-]?key', ''), `$1${R}`],
+  [assigned('token|парол[ьяюе]', '(?=\\S*\\d|["\'`]?[\\w-]{16})'), `$1${R}`],
 ];
 
 const NOISE = [
