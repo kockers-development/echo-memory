@@ -11,13 +11,17 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const LOG_LIMIT = 256 * 1024;
 const LOCK_WAIT_MS = 3000;
 const LOCK_STALE_MS = 15000;
 const BUSY = new Set(['EPERM', 'EBUSY', 'EACCES']);
 
-export const home = () => process.env.ECHO_MEMORY_HOME || join(homedir(), '.echo-memory');
+const installedIn = /^(.+)[\\/]\.app[\\/]dist[\\/]/.exec(fileURLToPath(import.meta.url))?.[1];
+
+export const home = () =>
+  process.env.ECHO_MEMORY_HOME || installedIn || join(homedir(), '.echo-memory');
 export const stateDir = () => join(home(), '.state');
 export const cliCommand = () => `node "${join(home(), '.app', 'dist', 'cli.mjs')}"`;
 

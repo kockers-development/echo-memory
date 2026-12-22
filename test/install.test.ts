@@ -153,6 +153,18 @@ it('прежнюю папку плагина Antigravity сохраняет, к�
   expect(existsSync(join(plugin, 'plugin.json'))).toBe(false);
 });
 
+it('установленная программа находит память без переменной окружения', () => {
+  profile();
+  cli('install', 'codex', '--yes');
+  put(join(mem, 'C--gone', 'memory', 'a.md'), 'x');
+  delete process.env.ECHO_MEMORY_HOME;
+  const res = spawnSync(process.execPath, [join(mem, '.app', 'dist', 'cli.mjs'), 'projects'], {
+    encoding: 'utf8',
+    env: process.env,
+  });
+  expect(res.stdout).toContain('C--gone');
+});
+
 it('doctor видит живую установку и сломанные настройки', () => {
   profile();
   cli('install', '--yes');

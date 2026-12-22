@@ -28,7 +28,7 @@ function render(agent2, event, out) {
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync as existsSync2 } from "node:fs";
 import { join as join2 } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // src/core/files.ts
 import {
@@ -44,11 +44,13 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 var LOG_LIMIT = 256 * 1024;
 var LOCK_WAIT_MS = 3e3;
 var LOCK_STALE_MS = 15e3;
 var BUSY = /* @__PURE__ */ new Set(["EPERM", "EBUSY", "EACCES"]);
-var home = () => process.env.ECHO_MEMORY_HOME || join(homedir(), ".echo-memory");
+var installedIn = /^(.+)[\\/]\.app[\\/]dist[\\/]/.exec(fileURLToPath(import.meta.url))?.[1];
+var home = () => process.env.ECHO_MEMORY_HOME || installedIn || join(homedir(), ".echo-memory");
 var stateDir = () => join(home(), ".state");
 var cliCommand = () => `node "${join(home(), ".app", "dist", "cli.mjs")}"`;
 function sleep(ms) {
@@ -163,7 +165,7 @@ var backupState = () => readJson(file()) ?? {};
 function startBackup() {
   if (!existsSync2(join2(home(), ".git"))) return;
   if (Date.now() - (backupState().tried ?? 0) < EVERY_MS) return;
-  const cli = fileURLToPath(new URL("./cli.mjs", import.meta.url));
+  const cli = fileURLToPath2(new URL("./cli.mjs", import.meta.url));
   if (!existsSync2(cli)) return;
   const node = /node(\.exe)?$/i.test(process.execPath) ? process.execPath : "node";
   spawn(node, [cli, "backup", "--quiet"], {

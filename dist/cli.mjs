@@ -33,11 +33,13 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 var LOG_LIMIT = 256 * 1024;
 var LOCK_WAIT_MS = 3e3;
 var LOCK_STALE_MS = 15e3;
 var BUSY = /* @__PURE__ */ new Set(["EPERM", "EBUSY", "EACCES"]);
-var home = () => process.env.ECHO_MEMORY_HOME || join(homedir(), ".echo-memory");
+var installedIn = /^(.+)[\\/]\.app[\\/]dist[\\/]/.exec(fileURLToPath(import.meta.url))?.[1];
+var home = () => process.env.ECHO_MEMORY_HOME || installedIn || join(homedir(), ".echo-memory");
 var stateDir = () => join(home(), ".state");
 var cliCommand = () => `node "${join(home(), ".app", "dist", "cli.mjs")}"`;
 function sleep(ms) {
@@ -197,7 +199,7 @@ var describeChange = ({ path, text: text2 }) => {
 // src/app.ts
 import { cpSync as cpSync2, existsSync as existsSync9, mkdirSync as mkdirSync3, readdirSync as readdirSync4, rmSync as rmSync3 } from "node:fs";
 import { join as join9 } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // src/agents/antigravity.ts
 import { existsSync as existsSync3, readdirSync as readdirSync2 } from "node:fs";
@@ -728,7 +730,7 @@ var PARTS = [
   "mcp_config.json",
   "LICENSE"
 ];
-var root = fileURLToPath(new URL("..", import.meta.url));
+var root = fileURLToPath2(new URL("..", import.meta.url));
 var versionOf = (dir4) => readJson(join9(dir4, "plugin.json"))?.version ?? null;
 function plan(ids, kind) {
   const known = installed().agents;
