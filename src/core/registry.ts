@@ -150,6 +150,9 @@ export function locate(cwd: string): Place {
   if (known) return place(known);
 
   const plain = slug(path).toLowerCase();
+  const back = projects.find((p) => p.id.toLowerCase() === plain && !alive(p));
+  if (back) return place(rebind(back.id, path));
+
   const folder = folders().find((f) => f.toLowerCase() === plain);
   if (folder && !projects.some((p) => p.id.toLowerCase() === plain)) {
     const entry = describe({ id: folder, path });

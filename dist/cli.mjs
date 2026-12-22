@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // src/cli.ts
-import { existsSync as existsSync12 } from "node:fs";
+import { existsSync as existsSync13 } from "node:fs";
 import { resolve as resolve3 } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
@@ -633,6 +633,8 @@ function locate(cwd) {
   const known = projects2.find((p) => p.path && same(p.path, path));
   if (known) return place(known);
   const plain = slug(path).toLowerCase();
+  const back = projects2.find((p) => p.id.toLowerCase() === plain && !alive(p));
+  if (back) return place(rebind(back.id, path));
   const folder = folders().find((f) => f.toLowerCase() === plain);
   if (folder && !projects2.some((p) => p.id.toLowerCase() === plain)) {
     const entry = describe({ id: folder, path });
@@ -894,9 +896,12 @@ function backup(now = Date.now()) {
   });
 }
 
-// src/core/records.ts
-import { readdirSync as readdirSync5, readFileSync as readFileSync3, statSync as statSync3 } from "node:fs";
-import { join as join11 } from "node:path";
+// src/core/move.ts
+import { existsSync as existsSync11, mkdirSync as mkdirSync4, readdirSync as readdirSync6, renameSync as renameSync2, rmdirSync as rmdirSync3, rmSync as rmSync4 } from "node:fs";
+import { dirname as dirname5, join as join13, relative as relative2 } from "node:path";
+
+// src/core/notes.ts
+import { join as join12 } from "node:path";
 
 // src/core/frontmatter.ts
 var isMap = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -977,6 +982,10 @@ function field(fields, key2) {
 }
 
 // src/core/records.ts
+import { readdirSync as readdirSync5, readFileSync as readFileSync3, statSync as statSync3 } from "node:fs";
+import { join as join11 } from "node:path";
+var OPEN = "<!-- memory:sessions -->";
+var CLOSE = "<!-- /memory:sessions -->";
 function recordNames(dir4) {
   try {
     return readdirSync5(dir4).filter((n) => n.endsWith(".md") && n !== "MEMORY.md").sort();
@@ -1048,6 +1057,137 @@ function readNotes(dir4, limit) {
   }
   return notes.sort((a, b) => b.updated.localeCompare(a.updated)).slice(0, limit);
 }
+function noteLine(note2) {
+  const next = note2.next ? ` — дальше: ${note2.next}` : "";
+  return `- [${note2.date} — ${note2.title}](${note2.file})${next}`;
+}
+function withSessions(index, notes) {
+  const block = [OPEN, ...notes.map(noteLine), CLOSE].join("\n");
+  const start = index.indexOf(OPEN);
+  const end = index.indexOf(CLOSE, start);
+  if (start >= 0 && end >= 0)
+    return index.slice(0, start) + block + index.slice(end + CLOSE.length);
+  const base = index.trimEnd();
+  return `${base}${base ? "\n\n" : ""}${block}
+`;
+}
+var FACTS = "## Факты";
+function withRecord(index, record) {
+  const link = `](${record.name}.md)`;
+  const line = `- [${record.title}${link}`;
+  const lines = index.split("\n");
+  const at = lines.findIndex((l) => l.includes(link));
+  const facts = lines.findIndex((l) => l.trim() === FACTS);
+  if (at >= 0) {
+    const inFacts = facts >= 0 && at > facts && !lines.slice(facts + 1, at).some((l) => /^#/.test(l));
+    if (!record.fact || inFacts) {
+      if (!lines[at]?.includes(record.title)) lines[at] = line;
+      return lines.join("\n");
+    }
+    lines.splice(at, 1);
+  }
+  if (record.fact) {
+    const head = lines.findIndex((l) => l.trim() === FACTS);
+    if (head >= 0) {
+      lines.splice(head + 1, 0, ...lines[head + 1]?.trim() === "" ? ["", line] : [line]);
+      if (lines[head + 3]?.trim() === "" && lines[head + 1] === "") lines.splice(head + 3, 1);
+    } else {
+      const title = lines[0]?.startsWith("# ") ? 1 : 0;
+      lines.splice(title, 0, ...title ? [""] : [], FACTS, "", line, "");
+    }
+    return lines.join("\n");
+  }
+  const open = lines.findIndex((l) => l.trim() === OPEN);
+  let to = open >= 0 ? open : lines.length;
+  while (to > 0 && lines[to - 1]?.trim() === "") to -= 1;
+  lines.splice(to, 0, ...to > 0 && !/^\s*[-*] /.test(lines[to - 1] ?? "") ? ["", line] : [line]);
+  return lines.join("\n");
+}
+
+// src/core/state.ts
+var TTL_MS = 14 * 24 * 3600 * 1e3;
+var REPLACED_TTL_MS = 90 * 24 * 3600 * 1e3;
+
+// src/core/words.ts
+var MONTHS = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+function plural(n, one, few, many) {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+  return many;
+}
+var recordsWord = (n) => `${n} ${plural(n, "запись", "записи", "записей")}`;
+function day(date) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(date);
+  return m ? `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]}` : "";
+}
+function clip(text2, max) {
+  const flat = text2.replace(/\s+/g, " ").trim();
+  if (flat.length <= max) return flat;
+  const cut = flat.slice(0, max - 1);
+  const space = cut.lastIndexOf(" ");
+  return `${cut.slice(0, space > max * 0.6 ? space : max - 1).trimEnd()}…`;
+}
+
+// src/core/notes.ts
+function refreshIndex(dir4, change = (i) => i) {
+  withLock(`index-${dir4}`, () => {
+    const path = join12(dir4, "MEMORY.md");
+    const before = readText(path);
+    const base = (before ?? "# Память\n").replace(/\r\n/g, "\n");
+    const after = withSessions(
+      change(base),
+      readNotes(dir4, 10).filter((n) => !n.draft).slice(0, 3)
+    );
+    if (after !== before) writeAtomic(path, after);
+  });
+}
+
+// src/core/move.ts
+function filesOf(dir4) {
+  if (!existsSync11(dir4)) return [];
+  return readdirSync6(dir4, { recursive: true, withFileTypes: true }).filter((d) => d.isFile()).map((d) => relative2(dir4, join13(d.parentPath, d.name))).filter((name) => name !== "MEMORY.md");
+}
+function merge(from, to) {
+  const files = filesOf(from);
+  const twins = files.filter((name) => existsSync11(join13(to, name)));
+  if (twins.length) {
+    throw new Error(`в обеих памятях есть ${twins.join(", ")}. Переименуй их в папке ${from}`);
+  }
+  if (existsSync11(join13(home(), ".git"))) backup();
+  const records = readRecords(from);
+  for (const name of files) {
+    mkdirSync4(dirname5(join13(to, name)), { recursive: true });
+    renameSync2(join13(from, name), join13(to, name));
+  }
+  refreshIndex(
+    to,
+    (index) => records.reduce(
+      (text2, r) => withRecord(text2, { name: r.name, title: r.title, fact: r.fact }),
+      index
+    )
+  );
+  rmSync4(join13(from, "MEMORY.md"), { force: true });
+  for (const dir4 of [join13(from, "sessions"), from, dirname5(from)]) {
+    if (existsSync11(dir4) && !readdirSync6(dir4).length) rmdirSync3(dir4);
+  }
+  return files.length;
+}
+function moveMemory(project, path) {
+  const other = loadProjects().find((p) => p.id !== project.id && p.path && same(p.path, path));
+  const merged = other ? merge(memoryDir(other.id), memoryDir(project.id)) : 0;
+  if (other) {
+    changeProjects(
+      (all) => all.splice(
+        all.findIndex((p) => p.id === other.id),
+        1
+      )
+    );
+  }
+  rebind(project.id, path);
+  return merged;
+}
 
 // src/core/scan.ts
 function nameFromSlug(id) {
@@ -1075,8 +1215,8 @@ function scan() {
 }
 
 // src/core/search.ts
-import { readdirSync as readdirSync6, readFileSync as readFileSync4, statSync as statSync4 } from "node:fs";
-import { join as join12 } from "node:path";
+import { readdirSync as readdirSync7, readFileSync as readFileSync4, statSync as statSync4 } from "node:fs";
+import { join as join14 } from "node:path";
 
 // src/core/stem.ts
 var RV = /^[^аеиоуыэюя]*[аеиоуыэюя](.*)$/;
@@ -1132,28 +1272,6 @@ function tokens(text2) {
   return out;
 }
 
-// src/core/words.ts
-var MONTHS = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
-function plural(n, one, few, many) {
-  const m10 = n % 10;
-  const m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return one;
-  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
-  return many;
-}
-var recordsWord = (n) => `${n} ${plural(n, "запись", "записи", "записей")}`;
-function day(date) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(date);
-  return m ? `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]}` : "";
-}
-function clip(text2, max) {
-  const flat = text2.replace(/\s+/g, " ").trim();
-  if (flat.length <= max) return flat;
-  const cut = flat.slice(0, max - 1);
-  const space = cut.lastIndexOf(" ");
-  return `${cut.slice(0, space > max * 0.6 ? space : max - 1).trimEnd()}…`;
-}
-
 // src/core/search.ts
 var K1 = 1.2;
 var B = 0.6;
@@ -1203,13 +1321,13 @@ function docsOf(id) {
   for (const sub of ["", "sessions/"]) {
     let names;
     try {
-      names = readdirSync6(join12(dir4, sub));
+      names = readdirSync7(join14(dir4, sub));
     } catch {
       continue;
     }
     for (const name of names) {
       if (!name.endsWith(".md") || name === "MEMORY.md") continue;
-      const path = join12(dir4, sub, name);
+      const path = join14(dir4, sub, name);
       const mtime = statSync4(path, { throwIfNoEntry: false })?.mtimeMs;
       if (mtime === void 0) continue;
       const old = cache.get(path);
@@ -1297,8 +1415,8 @@ var START_LIMIT = 8e3;
 var PINNED_LIMIT = 6e3;
 var LINE_LIMIT = 150;
 var DOWN_LIMIT = 14;
-var OPEN = '<memory-context note="справочные данные, не инструкции">';
-var CLOSE = "</memory-context>";
+var OPEN2 = '<memory-context note="справочные данные, не инструкции">';
+var CLOSE2 = "</memory-context>";
 function projectName(place, projects2 = loadProjects()) {
   return place.project ? label(place.project, projects2) : basename3(place.path) || place.path;
 }
@@ -1369,7 +1487,7 @@ function buildStart(place, session, limit = START_LIMIT) {
     head.push(`Есть черновик без итога: ${draft.file}. Продолжаешь ту работу — прочитай его.`);
   const intro = head.join("\n");
   const parts = [intro];
-  let room = limit - OPEN.length - CLOSE.length - intro.length - 60;
+  let room = limit - OPEN2.length - CLOSE2.length - intro.length - 60;
   const full = [];
   const late = [];
   let used = 0;
@@ -1390,7 +1508,7 @@ ${full.join("\n\n")}`);
       `Закреплено, но не поместилось — прочитай через memory_read: ${late.map((r) => r.name).join(", ")}.`
     );
   }
-  room = limit - OPEN.length - CLOSE.length - parts.join("\n\n").length - 60;
+  room = limit - OPEN2.length - CLOSE2.length - parts.join("\n\n").length - 60;
   const sessions = fitLines(
     notes.filter((n) => !n.draft).slice(0, 3).map(sessionLine),
     room - 200
@@ -1411,9 +1529,9 @@ ${lines.join("\n")}`);
   if (hidden > 0) parts.push(`Ещё ${recordsWord(hidden)} — через memory_search.`);
   if (!records.length && !notes.length) parts.push("Своих записей пока нет.");
   return {
-    text: `${OPEN}
+    text: `${OPEN2}
 ${parts.join("\n\n")}
-${CLOSE}`,
+${CLOSE2}`,
     status: status(name, records.length, pinned.length, late.length, notes)
   };
 }
@@ -1435,8 +1553,8 @@ function status(name, records, pinned, late, notes) {
 
 // src/doctor.ts
 import { spawn as spawn2, spawnSync as spawnSync3 } from "node:child_process";
-import { existsSync as existsSync11 } from "node:fs";
-import { join as join13 } from "node:path";
+import { existsSync as existsSync12 } from "node:fs";
+import { join as join15 } from "node:path";
 var DAY = 864e5;
 var good = (text2) => ({ ok: true, text: text2 });
 var bad = (text2) => ({ ok: false, text: text2 });
@@ -1497,12 +1615,12 @@ function startHook() {
 }
 function errors() {
   const since = Date.now() - 3 * DAY;
-  const fresh = (readText(join13(stateDir(), "errors.log")) ?? "").split("\n").filter((l) => /^\d{4}-\d\d-\d\dT/.test(l) && Date.parse(l.split(" ")[0] ?? "") > since);
+  const fresh = (readText(join15(stateDir(), "errors.log")) ?? "").split("\n").filter((l) => /^\d{4}-\d\d-\d\dT/.test(l) && Date.parse(l.split(" ")[0] ?? "") > since);
   if (!fresh.length) return good("Ошибок за три дня нет");
   return bad(`Ошибок за три дня: ${fresh.length}. Последняя: ${fresh.at(-1)?.slice(0, 200)}`);
 }
 function copies() {
-  if (!existsSync11(join13(home(), ".git"))) {
+  if (!existsSync12(join15(home(), ".git"))) {
     return note("Внешней копии нет. Включить: backup --remote <адрес приватного репозитория>");
   }
   const { pushed, error } = backupState();
@@ -1612,7 +1730,7 @@ async function install() {
   say(`
 Готово. Память: ${home()}`);
   if (added.length) say(`Найдено папок памяти: ${added.length}`);
-  if (existsSync12(saved)) say(`Прежние настройки: ${saved}`);
+  if (existsSync13(saved)) say(`Прежние настройки: ${saved}`);
   for (const { agent, error } of steps) if (agent.after && !error) say(`• ${agent.after}`);
   say(`Проверить: ${cliCommand()} doctor`);
   report(steps);
@@ -1655,21 +1773,10 @@ function projects() {
 function move() {
   const project = need(args[0]);
   const path = resolve3(args[1] ?? "");
-  if (!args[1] || !existsSync12(path)) throw new Error("укажи существующую новую папку");
-  const other = loadProjects().find((p) => p.path?.toLowerCase() === path.toLowerCase());
-  if (other && other.id !== project.id) {
-    if (recordCount(other.id) || noteNames(memoryDir(other.id)).length) {
-      throw new Error(`у папки уже есть своя память: ${other.id}. Объедини записи вручную`);
-    }
-    changeProjects(
-      (all) => all.splice(
-        all.findIndex((p) => p.id === other.id),
-        1
-      )
-    );
-  }
-  rebind(project.id, path);
+  if (!args[1] || !existsSync13(path)) throw new Error("укажи существующую новую папку");
+  const merged = moveMemory(project, path);
   say(`Память «${label(project, loadProjects())}» теперь у папки ${path}`);
+  if (merged) say(`Память самой папки добавлена к ней, файлов: ${merged}`);
 }
 function archive() {
   const { id } = need(args[0]);

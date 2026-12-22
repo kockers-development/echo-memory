@@ -1,0 +1,55 @@
+import { existsSync, mkdirSync, readdirSync, renameSync, rmdirSync, rmSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import { backup } from './backup.ts';
+import { home } from './files.ts';
+import { refreshIndex } from './notes.ts';
+import { readRecords, withRecord } from './records.ts';
+import { changeProjects, loadProjects, memoryDir, type Project, rebind, same } from './registry.ts';
+
+function filesOf(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((d) => d.isFile())
+    .map((d) => relative(dir, join(d.parentPath, d.name)))
+    .filter((name) => name !== 'MEMORY.md');
+}
+
+function merge(from: string, to: string) {
+  const files = filesOf(from);
+  const twins = files.filter((name) => existsSync(join(to, name)));
+  if (twins.length) {
+    throw new Error(`в обеих памятях есть ${twins.join(', ')}. Переименуй их в папке ${from}`);
+  }
+  if (existsSync(join(home(), '.git'))) backup();
+  const records = readRecords(from);
+  for (const name of files) {
+    mkdirSync(dirname(join(to, name)), { recursive: true });
+    renameSync(join(from, name), join(to, name));
+  }
+  refreshIndex(to, (index) =>
+    records.reduce(
+      (text, r) => withRecord(text, { name: r.name, title: r.title, fact: r.fact }),
+      index,
+    ),
+  );
+  rmSync(join(from, 'MEMORY.md'), { force: true });
+  for (const dir of [join(from, 'sessions'), from, dirname(from)]) {
+    if (existsSync(dir) && !readdirSync(dir).length) rmdirSync(dir);
+  }
+  return files.length;
+}
+
+export function moveMemory(project: Project, path: string): number {
+  const other = loadProjects().find((p) => p.id !== project.id && p.path && same(p.path, path));
+  const merged = other ? merge(memoryDir(other.id), memoryDir(project.id)) : 0;
+  if (other) {
+    changeProjects((all) =>
+      all.splice(
+        all.findIndex((p) => p.id === other.id),
+        1,
+      ),
+    );
+  }
+  rebind(project.id, path);
+  return merged;
+}

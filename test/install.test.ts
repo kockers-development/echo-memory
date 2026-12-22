@@ -199,7 +199,7 @@ describe('config.toml', () => {
   });
 });
 
-it('move привязывает память к новой папке, чужую не затирает', () => {
+it('move привязывает память к новой папке, память новой папки вливает', () => {
   const next = folder('New');
   const busy = folder('Busy');
   put(join(mem, 'C--gone-Old', 'memory', 'a.md'), 'x');
@@ -209,6 +209,7 @@ it('move привязывает память к новой папке, чужу�
   const id = busy.replace(/[^A-Za-z0-9]/g, '-');
   put(join(mem, id, 'memory', 'b.md'), 'y');
   cli('projects');
-  expect(cli('move', 'New', busy).err).toContain('своя память');
+  expect(cli('move', 'New', busy).out).toContain('файлов: 1');
+  expect(existsSync(join(mem, id, 'memory', 'b.md'))).toBe(false);
   expect(existsSync(join(box, 'Busy'))).toBe(true);
 });

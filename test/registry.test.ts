@@ -1,7 +1,9 @@
-import { renameSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { moveMemory } from '../src/core/move.ts';
 import {
+  changeProjects,
   findProject,
   loadProjects,
   locate,
@@ -11,7 +13,7 @@ import {
   slug,
 } from '../src/core/registry.ts';
 import { scan } from '../src/core/scan.ts';
-import { box, folder, put, record, repo, sandbox } from './helpers.ts';
+import { box, folder, memoryOf, put, record, repo, sandbox } from './helpers.ts';
 
 sandbox();
 
@@ -145,4 +147,60 @@ it('опись: живую папку находит по ключу, пропа
   expect(lost.map((p) => p.name)).toEqual(['Gone Two']);
   expect(basename(loadProjects().find((p) => p.path)?.path ?? '')).toBe('Live One');
   expect(scan().added).toHaveLength(0);
+});
+
+it('папка вернулась из архива — память снова с ней', () => {
+  const path = join(box, 'Back');
+  record(path, 'one');
+  scan();
+  changeProjects((all) => {
+    for (const p of all) p.status = 'archived';
+  });
+  folder('Back');
+  const place = locate(path);
+  expect(place.dir).toBe(memoryOf(path));
+  expect(loadProjects()).toMatchObject([{ path }]);
+  expect(loadProjects()[0]?.status).toBeUndefined();
+});
+
+describe('перенос памяти', () => {
+  const both = () => {
+    const old = join(box, 'Old');
+    record(old, 'one');
+    put(join(memoryOf(old), 'MEMORY.md'), '- [Своя строка](one.md) — пояснение\n');
+    const next = folder('Next');
+    record(next, 'two', { status: 'fact' });
+    put(join(memoryOf(next), 'sessions', '2026-01-02_aaaaaaaa.md'), '---\nname: n\n---\n\nx\n');
+    register(locate(next));
+    scan();
+    const project = findProject('Old');
+    if (!project) throw new Error('нет Old');
+    return { old, next, project };
+  };
+
+  it('память новой папки вливается в прежнюю', () => {
+    const { old, next, project } = both();
+    expect(moveMemory(project, next)).toBe(2);
+    expect(readdirSync(memoryOf(old)).sort()).toEqual([
+      'MEMORY.md',
+      'one.md',
+      'sessions',
+      'two.md',
+    ]);
+    const index = readFileSync(join(memoryOf(old), 'MEMORY.md'), 'utf8');
+    expect(index).toContain('- [Своя строка](one.md) — пояснение');
+    expect(index).toContain('(two.md)');
+    expect(existsSync(memoryOf(next))).toBe(false);
+    expect(locate(next).id).toBe(project.id);
+    expect(loadProjects()).toHaveLength(1);
+  });
+
+  it('одинаковые имена — отказ, ничего не тронуто', () => {
+    const { old, next, project } = both();
+    record(next, 'one');
+    expect(() => moveMemory(project, next)).toThrow('one.md');
+    expect(existsSync(join(memoryOf(next), 'two.md'))).toBe(true);
+    expect(existsSync(join(memoryOf(old), 'two.md'))).toBe(false);
+    expect(loadProjects()).toHaveLength(2);
+  });
 });

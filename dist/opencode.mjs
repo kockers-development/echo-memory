@@ -531,6 +531,8 @@ function locate(cwd) {
   const known = projects.find((p) => p.path && same(p.path, path));
   if (known) return place(known);
   const plain2 = slug(path).toLowerCase();
+  const back = projects.find((p) => p.id.toLowerCase() === plain2 && !alive(p));
+  if (back) return place(rebind(back.id, path));
   const folder = folders().find((f) => f.toLowerCase() === plain2);
   if (folder && !projects.some((p) => p.id.toLowerCase() === plain2)) {
     const entry = describe({ id: folder, path });

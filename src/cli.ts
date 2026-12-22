@@ -16,6 +16,7 @@ import {
 } from './app.ts';
 import { backup, setRemote } from './core/backup.ts';
 import { cliCommand, home } from './core/files.ts';
+import { moveMemory } from './core/move.ts';
 import { noteNames, readNotes } from './core/records.ts';
 import {
   alive,
@@ -25,7 +26,6 @@ import {
   loadProjects,
   memoryDir,
   type Project,
-  rebind,
   recordCount,
 } from './core/registry.ts';
 import { scan } from './core/scan.ts';
@@ -153,20 +153,9 @@ function move() {
   const project = need(args[0]);
   const path = resolve(args[1] ?? '');
   if (!args[1] || !existsSync(path)) throw new Error('укажи существующую новую папку');
-  const other = loadProjects().find((p) => p.path?.toLowerCase() === path.toLowerCase());
-  if (other && other.id !== project.id) {
-    if (recordCount(other.id) || noteNames(memoryDir(other.id)).length) {
-      throw new Error(`у папки уже есть своя память: ${other.id}. Объедини записи вручную`);
-    }
-    changeProjects((all) =>
-      all.splice(
-        all.findIndex((p) => p.id === other.id),
-        1,
-      ),
-    );
-  }
-  rebind(project.id, path);
+  const merged = moveMemory(project, path);
   say(`Память «${label(project, loadProjects())}» теперь у папки ${path}`);
+  if (merged) say(`Память самой папки добавлена к ней, файлов: ${merged}`);
 }
 
 function archive() {
