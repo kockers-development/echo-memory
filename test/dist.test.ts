@@ -119,6 +119,35 @@ it('Antigravity получает тот же текст в своём форма
   expect(step.metadata.user_markdown).toContain('1 запись');
 });
 
+it('Codex: старт, правка через патч и просьба об итоге', () => {
+  const app = folder('app');
+  record(app, 'a', { description: 'Главное' });
+  const base = { session_id: '01a29dc8-cf0b', cwd: app, transcript_path: null };
+  const start = hook('codex', 'SessionStart', { ...base, source: 'startup' });
+  expect(start.out.hookSpecificOutput.additionalContext).toContain('- a: Главное');
+  const patch = '*** Begin Patch\n*** Update File: src/a.ts\n@@\n+1\n*** End Patch';
+  const edit = hook('codex', 'PostToolUse', { ...base, tool_input: { command: patch } });
+  expect(edit.out.hookSpecificOutput.additionalContext).toContain('session.id "01a29dc8"');
+  hook('codex', 'SessionEnd', { ...base, reason: 'other' });
+  const [note] = readdirSync(join(memoryOf(app), 'sessions'));
+  const text = readFileSync(join(memoryOf(app), 'sessions', note ?? ''), 'utf8');
+  expect(text).toContain('agent: codex');
+  expect(text).toContain('a.ts');
+});
+
+it('сервер узнаёт сессию по служебным полям вызова', async () => {
+  const app = folder('app');
+  record(app, 'a', { description: 'Главное' });
+  hook('antigravity', 'SessionStart', { conversationId: 'conv-1', workspacePaths: [app] });
+  await connect(folder('elsewhere'));
+  const res = await client?.callTool({
+    name: 'memory_start',
+    arguments: {},
+    _meta: { 'antigravity.google/conversation_id': 'conv-1' },
+  });
+  expect(JSON.stringify(res?.content)).toContain('Память проекта app');
+});
+
 it('сводка при сжатии приходит через хук', () => {
   const app = folder('app');
   hook('claude', 'PostCompact', { session_id: '88888888-f', cwd: app, compact_summary: 'Суть' });

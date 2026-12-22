@@ -146,7 +146,10 @@ function saveRecord(input: RecordInput, home: Place, now: Date): Saved {
 
 export function save(input: SaveInput, state: State, now = new Date()): string {
   const named = input.project ? findProject(input.project) : null;
-  if (input.project && !named) throw new Error(`проект «${input.project}» не найден в памяти`);
+  if (input.project && !named)
+    throw new Error(
+      `проекта «${input.project}» в памяти нет. Не передавай project — сохранится в текущий`,
+    );
   const place = named ? placeOf(named) : locate(state.cwd);
   const records = input.records ?? [];
   const session = input.session;

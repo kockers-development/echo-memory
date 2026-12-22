@@ -1,6 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { readIds } from '../src/core/read.ts';
 import { loadProjects, locate, register } from '../src/core/registry.ts';
 import { search } from '../src/core/search.ts';
 import { tokens } from '../src/core/stem.ts';
@@ -58,4 +59,18 @@ it('слитые записи не показывает, запись стави
   register(locate(app));
   const ids = search({ text: 'парус', projects: loadProjects() }).map((h) => h.id);
   expect(ids).toEqual(['app:live', 'app:sessions/2026-01-01_a']);
+});
+
+it('запись по имени без проекта находит в соседней памяти, при тёзках просит уточнить', () => {
+  const app = folder('app');
+  const other = folder('other');
+  record(other, 'only', {}, 'Единственная');
+  record(app, 'twin');
+  record(other, 'twin');
+  const { id } = register(locate(app));
+  register(locate(other));
+  expect(readIds(['only'], id)).toContain('# other:only');
+  expect(readIds(['twin'], id)).toContain('Текст twin');
+  expect(readIds(['twin'], null)).toContain('app:twin, other:twin');
+  expect(readIds(['../../projects'], null)).toContain('Нет такой записи');
 });
