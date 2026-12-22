@@ -10,7 +10,11 @@ const NOUN =
   /(иями|ями|ами|ией|иям|ием|иях|ев|ов|ие|ье|еи|ии|ей|ой|ий|ям|ем|ам|ом|ах|ях|ию|ью|ия|ья|а|е|и|й|о|у|ы|ь|ю|я)$/;
 const DERIVATIONAL = /[аеиоуыэюя][^аеиоуыэюя]+[аеиоуыэюя]+[^аеиоуыэюя].*(ость|ост)$/;
 
+const FLEETING = /([^аеиоуыэюя])[ое]к$/;
+const ROOT = 5;
+
 function russian(word: string): string {
+  if (/пис(ь|и|ью|ей|ям|ями|ях)$/.test(word)) return word.replace(/(ь|и|ью|ей|ям|ями|ях)$/, '');
   const rv = RV.exec(word)?.[1];
   if (!rv) return word;
   const head = word.slice(0, word.length - rv.length);
@@ -28,7 +32,7 @@ function russian(word: string): string {
   if (DERIVATIONAL.test(tail)) tail = tail.replace(/ость?$/, '');
   if (/нн$/.test(tail)) tail = tail.slice(0, -1);
   else tail = tail.replace(/(ейше|ейш)$/, '').replace(/ь$/, '');
-  return head + tail;
+  return (head + tail).replace(FLEETING, '$1к');
 }
 
 function english(word: string): string {
@@ -47,6 +51,9 @@ const STOP = new Set(
     ' ',
   ),
 );
+
+export const rootOf = (stem: string): string | null =>
+  stem.length >= ROOT && /^[а-я]/.test(stem) ? `~${stem.slice(0, ROOT)}` : null;
 
 export function tokens(text: string): string[] {
   const words = text

@@ -485,13 +485,35 @@ function label(project, projects) {
   if (twins.length < 2) return name2;
   return project.path ? `${basename(dirname3(project.path))}/${name2}` : project.id;
 }
+var CODE = [
+  ".git",
+  "package.json",
+  "Cargo.toml",
+  "pyproject.toml",
+  "go.mod",
+  "build.gradle",
+  "build.gradle.kts",
+  "manifest.json"
+];
+var OWN = [...CODE, "AGENTS.md", "CLAUDE.md", "GEMINI.md"];
+var has = (dir2, names) => names.some((n) => existsSync4(join5(dir2, n)));
+function isGroup(dir2, projects) {
+  if (has(dir2, CODE)) return false;
+  if (projects.some((p) => p.path && inside(dir2, p.path))) return true;
+  try {
+    return readdirSync2(dir2, { withFileTypes: true }).some(
+      (d) => d.isDirectory() && d.name !== "node_modules" && has(join5(dir2, d.name), OWN)
+    );
+  } catch {
+    return false;
+  }
+}
 function projectPath(cwd, projects) {
   const git = gitRoot(cwd);
   if (git) return git;
   const near = projects.filter((p) => p.path && (same(p.path, cwd) || inside(p.path, cwd))).sort((a, b) => (b.path?.length ?? 0) - (a.path?.length ?? 0))[0];
   if (!near?.path) return resolve2(cwd);
-  const group = projects.some((p) => p.path && near.path && inside(near.path, p.path));
-  if (!group || same(near.path, cwd)) return near.path;
+  if (same(near.path, cwd) || !isGroup(near.path, projects)) return near.path;
   return join5(near.path, relative(near.path, resolve2(cwd)).split(sep)[0] ?? "");
 }
 function freeId(path, projects) {
@@ -931,8 +953,9 @@ function buildStart(place, session, limit = START_LIMIT) {
   const draft = notes.find((n) => n.draft);
   if (draft)
     head.push(`Есть черновик без итога: ${draft.file}. Продолжаешь ту работу — прочитай его.`);
-  const parts = [head.join("\n")];
-  let room = limit - OPEN2.length - CLOSE2.length - parts[0].length - 60;
+  const intro = head.join("\n");
+  const parts = [intro];
+  let room = limit - OPEN2.length - CLOSE2.length - intro.length - 60;
   const full = [];
   const late = [];
   let used = 0;

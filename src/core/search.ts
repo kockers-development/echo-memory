@@ -2,11 +2,12 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { field, parse } from './frontmatter.ts';
 import { label, loadProjects, memoryDir, type Project } from './registry.ts';
-import { tokens } from './stem.ts';
+import { rootOf, tokens } from './stem.ts';
 import { clip } from './words.ts';
 
 const K1 = 1.2;
 const B = 0.6;
+const KIN = 0.6;
 const WEIGHT = { title: 4, name: 3, files: 1, body: 1 };
 
 interface Doc {
@@ -49,7 +50,9 @@ function readDoc(project: string, ref: string, path: string, mtime: number): Doc
   let length = 0;
   const add = (text: string, weight: number) => {
     for (const t of tokens(text)) {
+      const root = rootOf(t);
       terms.set(t, (terms.get(t) ?? 0) + weight);
+      if (root) terms.set(root, (terms.get(root) ?? 0) + weight);
       length += 1;
     }
   };
@@ -99,13 +102,16 @@ function docsOf(id: string): Doc[] {
   return docs;
 }
 
+const matches = (stem: string, query: Set<string>) =>
+  query.has(stem) || query.has(rootOf(stem) ?? stem);
+
 function snippet(doc: Doc, query: Set<string>): string {
   const { body } = parse(readFileSync(doc.path, 'utf8'));
   let best = '';
   let top = 0;
   for (const line of body.split('\n')) {
     if (!line.trim() || line.startsWith('#')) continue;
-    const found = new Set(tokens(line).filter((t) => query.has(t))).size;
+    const found = new Set(tokens(line).filter((t) => matches(t, query))).size;
     if (found > top) {
       top = found;
       best = line;
@@ -114,7 +120,7 @@ function snippet(doc: Doc, query: Set<string>): string {
   if (!best) return '';
   const flat = best.replace(/^\s*[-*]\s*/, '').replace(/\s+/g, ' ');
   if (flat.length <= 170) return flat.trim();
-  const at = flat.split(' ').findIndex((w) => tokens(w).some((t) => query.has(t)));
+  const at = flat.split(' ').findIndex((w) => tokens(w).some((t) => matches(t, query)));
   const from = Math.max(0, at - 6);
   return `${from ? '…' : ''}${clip(flat.split(' ').slice(from).join(' '), 170)}`;
 }
@@ -135,27 +141,36 @@ export function search({ text, projects, own, limit = 8 }: Query): Hit[] {
   const docs = projects.flatMap((p) => docsOf(p.id));
   if (!docs.length) return [];
   const average = docs.reduce((sum, d) => sum + d.length, 0) / docs.length;
-  const idf = query.map((t) => {
+  const rarity = (t: string) => {
     const n = docs.reduce((sum, d) => sum + (d.terms.has(t) ? 1 : 0), 0);
     return Math.log(1 + (docs.length - n + 0.5) / (n + 0.5));
+  };
+  const words = query.map((stem) => {
+    const root = rootOf(stem);
+    return { stem, rare: rarity(stem), root, rareRoot: root ? rarity(root) : 0 };
   });
   const scored: { doc: Doc; score: number }[] = [];
   for (const doc of docs) {
+    const norm = K1 * (1 - B + (B * doc.length) / average);
+    const part = (term: string, rare: number) => {
+      const tf = doc.terms.get(term) ?? 0;
+      return (rare * tf * (K1 + 1)) / (tf + norm);
+    };
     let score = 0;
     let found = 0;
-    query.forEach((t, i) => {
-      const tf = doc.terms.get(t);
-      if (!tf) return;
-      found += 1;
-      score += ((idf[i] ?? 0) * tf * (K1 + 1)) / (tf + K1 * (1 - B + (B * doc.length) / average));
-    });
-    if (!found) continue;
+    for (const w of words) {
+      const exact = part(w.stem, w.rare);
+      const kin = w.root ? part(w.root, w.rareRoot) * KIN : 0;
+      if (exact || kin) found += exact ? 1 : KIN;
+      score += Math.max(exact, kin);
+    }
+    if (!score) continue;
     score *= doc.factor * (0.5 + (0.5 * found) / query.length);
     if (own && doc.project === own) score *= 1.25;
     if (archived.has(doc.project)) score *= 0.7;
     scored.push({ doc, score });
   }
-  const terms = new Set(query);
+  const terms = new Set(query.flatMap((t) => [t, rootOf(t) ?? t]));
   return scored
     .sort((a, b) => b.score - a.score || b.doc.date.localeCompare(a.doc.date))
     .slice(0, limit)

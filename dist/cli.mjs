@@ -159,6 +159,17 @@ function folders() {
     return [];
   }
 }
+var CODE = [
+  ".git",
+  "package.json",
+  "Cargo.toml",
+  "pyproject.toml",
+  "go.mod",
+  "build.gradle",
+  "build.gradle.kts",
+  "manifest.json"
+];
+var OWN = [...CODE, "AGENTS.md", "CLAUDE.md", "GEMINI.md"];
 function describe(project) {
   if (!project.path || !existsSync3(join3(project.path, ".git"))) return project;
   return { ...project, remote: remoteOf(project.path), root: firstCommit(project.path) };
