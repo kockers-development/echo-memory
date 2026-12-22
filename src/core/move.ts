@@ -28,7 +28,9 @@ function merge(from: string, to: string) {
   const files = filesOf(from);
   const twins = files.filter((name) => existsSync(join(to, name)));
   if (twins.length) {
-    throw new Error(`в обеих памятях есть ${twins.join(', ')}. Переименуй их в папке ${from}`);
+    throw new Error(
+      `у обеих папок есть файлы ${twins.join(', ')}. Переименуй их в ${from} и повтори move`,
+    );
   }
   if (existsSync(join(home(), '.git'))) snapshot();
   const records = readRecords(from);

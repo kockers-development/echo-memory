@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "echo-memory",
   "displayName": "Echo Memory",
-  "version": "0.6.0",
+  "version": "1.0.0",
   "description": "Общая память проектов: решения, грабли и итоги сессий, одни на Claude Code, Antigravity, OpenCode и Codex",
   "logo": "assets/logo.svg",
   "author": { "name": "Kockers Development", "url": "https://github.com/kockers-development" },

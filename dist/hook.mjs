@@ -1113,7 +1113,15 @@ function status(name2, records, pinned, late, notes) {
     parts.push(`${pinned} ${plural(pinned, "закреплена", "закреплены", "закреплено")}`);
   }
   if (last) parts.push(`прошлая сессия ${day(last.date)} «${clip(last.title, 90)}»`);
-  if (late) parts.push(`⚠ закреплённых слишком много: ${late} не влезло`);
+  if (late) {
+    const words = plural(
+      late,
+      "закреплённая не поместилась",
+      "закреплённые не поместились",
+      "закреплённых не поместилось"
+    );
+    parts.push(`⚠ ${late} ${words}`);
+  }
   return `Память ${name2}: ${parts.join(" · ")}`;
 }
 

@@ -8,7 +8,7 @@ import {
   rmdirSync,
   rmSync,
 } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { home, readJson, readText, stateDir, writeAtomic } from '../core/files.ts';
 
 export type Json = Record<string, unknown>;
@@ -59,7 +59,9 @@ export function editJson(path: string, edit: (data: Json) => void): Change[] {
   try {
     data = source.trim() ? JSON.parse(source) : {};
   } catch {
-    throw new Error(`${path}: файл не разобрать как JSON, правка не сделана`);
+    throw new Error(
+      `${path}: похоже, в файле комментарии или ошибка JSON. Он не изменён — исправь его и повтори install`,
+    );
   }
   const old = JSON.stringify(data);
   edit(data);
@@ -121,6 +123,6 @@ export function dropEmpty(created: string[]) {
 }
 
 export const describeChange = ({ path, text }: Change) => {
-  if (text === undefined) return `${path} — убрать`;
-  return existsSync(path) ? path : `${path} — новый ${basename(path)}`;
+  if (text === undefined) return `${path} — удалить`;
+  return `${path} — ${existsSync(path) ? 'изменить' : 'создать'}`;
 };

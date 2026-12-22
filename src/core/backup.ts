@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { home, readJson, readText, stateDir, withLock, writeAtomic } from './files.ts';
+import { cliCommand, home, readJson, readText, stateDir, withLock, writeAtomic } from './files.ts';
 import { scrubFile } from './scrub.ts';
 
 const EVERY_MS = 20 * 3600 * 1000;
@@ -99,7 +99,9 @@ export function setRemote(url: string): string | null {
 
 function commit(now: number): boolean {
   if (!existsSync(repo())) {
-    throw new Error('копия не настроена, включить: backup --remote <адрес приватного репозитория>');
+    throw new Error(
+      `копия не настроена, включить: ${cliCommand()} backup --remote <адрес приватного репозитория>`,
+    );
   }
   hideService();
   const changed = git('status', '--porcelain', '-uall', '-z').split('\0');
@@ -125,7 +127,7 @@ export function backup(now = Date.now()): string {
         if (remote) git('push', '-q', '-u', 'origin', 'HEAD');
         write({ tried: now, pushed: remote ? now : before.pushed, error: null });
         const done = dirty ? 'Изменения записаны' : 'Изменений нет';
-        return remote ? `${done}, копия на GitHub свежая` : `${done}, внешняя копия не настроена`;
+        return remote ? `${done}, внешняя копия свежая` : `${done}, внешняя копия не настроена`;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         write({ ...before, tried: now, error: message });

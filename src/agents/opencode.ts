@@ -54,5 +54,5 @@ export const opencode: Agent = {
       ...['remember', 'reflect', 'tidy'].map((n) => join(commands(), `${n}.md`)),
     ]),
   ],
-  after: 'Перезапусти OpenCode: opencode service restart.',
+  after: 'Перезапусти OpenCode: opencode service restart',
 };

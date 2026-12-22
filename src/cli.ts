@@ -37,28 +37,37 @@ import { doctor } from './doctor.ts';
 const HELP = `Echo Memory — общая память проектов для Claude Code, Antigravity, OpenCode и Codex
 
   install [агенты] [--yes]    подключить найденных агентов или только названных
-  uninstall [агенты] [--yes]  вернуть настройки агентов, память не трогать
+  uninstall [агенты] [--yes]  отключить агентов, память не трогать
   doctor                      проверить установку
-  search <слова> [--project]  найти в памяти
+  search <слова>              найти в памяти; --project <проект> — только в нём
   projects [--lost]           проекты и число записей; --lost — у которых пропала папка
   move <проект> <папка>       привязать память к новой папке
   archive <проект>            убрать проект со старта, поиск его находит
   stats                       сколько чего накоплено
-  backup [--remote <адрес>]   сохранить копию; --remote включает ежедневную отправку
+  backup [--remote <адрес>]   отправить копию сейчас; --remote включает ежедневную отправку
 
 Агенты: ${AGENTS.map((a) => a.id).join(', ')}`;
 
-const { values, positionals } = parseArgs({
-  allowPositionals: true,
-  options: {
-    yes: { type: 'boolean', short: 'y' },
-    quiet: { type: 'boolean' },
-    lost: { type: 'boolean' },
-    project: { type: 'string' },
-    remote: { type: 'string' },
-    help: { type: 'boolean', short: 'h' },
-  },
-});
+function parse() {
+  try {
+    return parseArgs({
+      allowPositionals: true,
+      options: {
+        yes: { type: 'boolean', short: 'y' },
+        quiet: { type: 'boolean' },
+        lost: { type: 'boolean' },
+        project: { type: 'string' },
+        remote: { type: 'string' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    });
+  } catch {
+    console.error(`неизвестный ключ или ключ без значения. Справка: ${cliCommand()} help`);
+    process.exit(1);
+  }
+}
+
+const { values, positionals } = parse();
 const [command = 'help', ...args] = positionals;
 const say = (text = '') => {
   if (!values.quiet) console.log(text);
@@ -101,7 +110,7 @@ async function install() {
   if (!steps.length) throw new Error('не нашлось ни одного из поддерживаемых агентов');
   say(`Echo Memory ${versionOf(root)} → ${appDir()}`);
   preview(steps);
-  if (!(await agreed('\nПодключить? Прежние настройки сохранятся рядом с памятью.'))) return;
+  if (!(await agreed('\nУстановить? Прежние настройки сохранятся рядом с памятью.'))) return;
   copyProgram();
   const saved = connect(steps);
   const { added } = scan();
@@ -152,10 +161,12 @@ function projects() {
 function move() {
   const project = need(args[0]);
   const path = resolve(args[1] ?? '');
-  if (!args[1] || !existsSync(path)) throw new Error('укажи существующую новую папку');
+  if (!args[1] || !existsSync(path))
+    throw new Error('укажи папку, которая уже есть на диске: move <проект> <папка>');
   const merged = moveMemory(project, path);
   say(`Память «${label(project, loadProjects())}» теперь у папки ${path}`);
-  if (merged) say(`Память самой папки добавлена к ней, файлов: ${merged}`);
+  if (merged)
+    say(`У папки уже была своя память — она объединена с перенесённой, файлов: ${merged}`);
 }
 
 function archive() {
@@ -206,8 +217,8 @@ const commands: Record<string, () => unknown> = {
   backup() {
     const old = values.remote ? setRemote(values.remote) : null;
     if (old) {
-      say(`Прежняя история могла хранить пароли, наружу она не уйдёт. Лежит здесь: ${old}`);
-      say('Не нужна — удали эту папку');
+      say(`В прежней истории git могли остаться пароли, поэтому копия начата с чистой истории`);
+      say(`Старая история лежит в ${old}. Не нужна — удали эту папку`);
     }
     say(backup());
   },
@@ -215,7 +226,7 @@ const commands: Record<string, () => unknown> = {
 
 try {
   const run = commands[values.help ? 'help' : command];
-  if (!run) throw new Error(`нет команды «${command}». Список — echo-memory help`);
+  if (!run) throw new Error(`нет команды «${command}». Список: ${cliCommand()} help`);
   await run();
 } catch (error) {
   if (!values.quiet) console.error(error instanceof Error ? error.message : String(error));

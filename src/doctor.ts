@@ -4,12 +4,13 @@ import { join } from 'node:path';
 import { appDir, installed, script } from './agents/plan.ts';
 import { AGENTS, plan, root, versionOf } from './app.ts';
 import { backupState } from './core/backup.ts';
-import { home, readText, stateDir } from './core/files.ts';
+import { cliCommand, home, readText, stateDir } from './core/files.ts';
 import { locate } from './core/registry.ts';
 import { START_LIMIT } from './core/start.ts';
 
 const DAY = 86400000;
 const START_MS = 300;
+const INSTALL = 'npx github:kockers-development/echo-memory install';
 
 export interface Check {
   ok: boolean | null;
@@ -94,7 +95,9 @@ function errors(): Check {
 
 function copies(): Check {
   if (!existsSync(join(home(), '.git'))) {
-    return note('Внешней копии нет. Включить: backup --remote <адрес приватного репозитория>');
+    return note(
+      `Внешней копии нет. Включить: ${cliCommand()} backup --remote <адрес приватного репозитория>`,
+    );
   }
   const { pushed, error } = backupState();
   if (error) return bad(`Копия не отправилась: ${error}`);
@@ -105,10 +108,11 @@ function copies(): Check {
 
 export async function doctor(): Promise<Check[]> {
   const out: Check[] = [];
-  const major = Number(process.versions.node.split('.')[0]);
-  out.push(major >= 22 ? good(`Node ${process.versions.node}`) : bad('Нужен Node 22 или новее'));
+  const [major = 0, minor = 0] = process.versions.node.split('.').map(Number);
+  const fits = major > 22 || (major === 22 && minor >= 4);
+  out.push(fits ? good(`Node ${process.versions.node}`) : bad('Нужен Node 22.4 или новее'));
   const version = versionOf(appDir());
-  if (!version) return [...out, bad('Программа не установлена. Запусти install')];
+  if (!version) return [...out, bad(`Программа не установлена. Запусти: ${INSTALL}`)];
   const mine = versionOf(root);
   out.push(
     version === mine ? good(`Версия ${version}`) : note(`Установлена ${version}, доступна ${mine}`),
@@ -123,7 +127,7 @@ export async function doctor(): Promise<Check[]> {
     const [step] = plan([agent.id], 'install');
     if (step?.error) out.push(bad(`${agent.name}: ${step.error}`));
     else if (step?.changes.length) {
-      out.push(bad(`${agent.name}: настройки изменились, запусти install`));
+      out.push(bad(`${agent.name}: настройки изменились, запусти ${cliCommand()} install`));
     } else out.push(good(`${agent.name} подключён`));
   }
   out.push(await serverTools(), startHook(), errors(), copies());

@@ -31,7 +31,7 @@ it('копия уходит в репозиторий без паролей и �
   setRemote(remote);
   identity();
   writeFileSync(join(folder('memory', '.state'), 'x.json'), '{}');
-  expect(backup()).toContain('копия на GitHub свежая');
+  expect(backup()).toContain('внешняя копия свежая');
   const files = git(remote, 'ls-tree', '-r', '--name-only', 'main');
   expect(files).toContain('db.md');
   expect(files).not.toContain('.state');
@@ -107,7 +107,7 @@ it('смена адреса после отправки продолжает т�
   backup();
   record(folder('app'), 'two');
   expect(setRemote(remote.replaceAll('\\', '/'))).toBeNull();
-  expect(backup()).toContain('копия на GitHub свежая');
+  expect(backup()).toContain('внешняя копия свежая');
   expect(git(remote, 'log', '--oneline', 'main').split('\n')).toHaveLength(2);
 });
 

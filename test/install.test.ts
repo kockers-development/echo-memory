@@ -123,7 +123,7 @@ it('битые настройки одного агента не трогает 
   put(at('.claude', 'settings.json'), '{ не json');
   const res = cli('install', '--yes');
   expect(res.code).toBe(1);
-  expect(res.out).toContain('не разобрать');
+  expect(res.out).toContain('ошибка JSON');
   expect(text('.claude', 'settings.json')).toBe('{ не json');
   expect(existsSync(at('.codex', 'hooks.json'))).toBe(true);
 });
@@ -259,4 +259,10 @@ it('config.toml: чужие комментарии и свои ключи пол
   expect(next).toBe(`${table}\nstartup_timeout_sec = 30\n\n${tail}`);
   expect(editToml(next, table)).toBe(next);
   expect(editToml(next, null)).toBe(tail);
+});
+
+it('неверный ключ: подсказка вместо стека', () => {
+  const res = cli('search', 'слово', '--project');
+  expect(res.err).toContain('ключ без значения');
+  expect(res.err).not.toContain('node:internal');
 });

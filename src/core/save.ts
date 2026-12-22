@@ -151,7 +151,7 @@ function saveRecord(input: RecordInput, home: Place, now: Date): Saved {
       const twin = similar(dir, name, title);
       if (twin) {
         lines.push(
-          `«${name}» похожа на «${twin}». Если они об одном, сообщи пользователю: объединит /tidy.`,
+          `«${name}» похожа на «${twin}». Если они об одном, сообщи пользователю: объединит команда tidy.`,
         );
       }
     }
