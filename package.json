@@ -1,6 +1,6 @@
 {
   "name": "@kockers-development/echo-memory",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Общая память проектов для Claude Code, Antigravity, OpenCode и Codex",
   "type": "module",
   "license": "MIT",
