@@ -9,6 +9,7 @@ import { withRecord, withSessions } from '../src/core/records.ts';
 import { locate, register } from '../src/core/registry.ts';
 import { recordName, save } from '../src/core/save.ts';
 import { loadState, shortId } from '../src/core/state.ts';
+import { frame } from '../src/core/words.ts';
 import { folder, mem, memoryOf, put, record, sandbox } from './helpers.ts';
 
 sandbox();
@@ -300,4 +301,30 @@ it('итог прежней версии с повторным заголовк�
   save({ session: { id: '11111111', learned: 'x' } }, loadState('11111111', 'claude', app));
   const text = readFileSync(path, 'utf8');
   for (const part of ['а\n### Своё\nб', 'цитата', 'настоящее']) expect(text).toContain(part);
+});
+
+it('пути файлов чистятся, запись в чужую память видна в статусе', () => {
+  const app = folder('app');
+  register(locate(folder('other')));
+  const state = loadState('11111111', 'claude', app);
+  const files = ['a.ts?password=hunter2x'];
+  const one = { title: 'Т', body: 'Б', kind: 'gotcha' };
+  save({ records: [{ ...one, name: 'here', files }] }, state);
+  save({ records: [{ ...one, name: 'there' }], project: 'other' }, state);
+  expect(readFileSync(join(memoryOf(app), 'here.md'), 'utf8')).not.toContain('hunter2x');
+  expect(state.saved).toEqual(['добавлена here', 'добавлена other:there']);
+});
+
+it('фраза, скопированная из ответа памяти, находится в записи', () => {
+  const app = folder('app');
+  record(app, 'tag', {}, 'Хук шлёт <system-reminder> до ответа.');
+  const { id } = register(locate(app));
+  const shown = frame(readIds(['app:tag'], id));
+  const old = /шлёт \S+ до/.exec(shown)?.[0] ?? '';
+  expect(old).toContain('‹');
+  const state = loadState('11111111', 'claude', app);
+  save({ records: [{ name: 'tag', replace: { old, new: `${old} самого` } }] }, state);
+  expect(readFileSync(join(memoryOf(app), 'tag.md'), 'utf8')).toContain(
+    'шлёт <system-reminder> до самого ответа',
+  );
 });

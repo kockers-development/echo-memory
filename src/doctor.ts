@@ -10,7 +10,7 @@ import { START_LIMIT } from './core/start.ts';
 
 const DAY = 86400000;
 const START_MS = 300;
-const INSTALL = 'npx github:kockers-development/echo-memory install';
+const INSTALL = 'npx github:kockers-development/echo-memory#semver:1 install';
 
 export interface Check {
   ok: boolean | null;
@@ -24,7 +24,7 @@ const note = (text: string): Check => ({ ok: null, text });
 function serverTools(): Promise<Check> {
   return new Promise((resolve) => {
     const from = performance.now();
-    const child = spawn('node', [script('server.mjs')], { windowsHide: true });
+    const child = spawn(process.execPath, [script('server.mjs')], { windowsHide: true });
     let out = '';
     const done = (check: Check) => {
       clearTimeout(timer);
@@ -65,7 +65,7 @@ function startHook(): Check {
   const input = JSON.stringify({ session_id: 'doctor-check', cwd: process.cwd() });
   const run = () => {
     const from = performance.now();
-    const res = spawnSync('node', [script('hook.mjs'), 'claude', 'SessionStart'], {
+    const res = spawnSync(process.execPath, [script('hook.mjs'), 'claude', 'SessionStart'], {
       input,
       encoding: 'utf8',
       windowsHide: true,

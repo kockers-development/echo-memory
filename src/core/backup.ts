@@ -3,13 +3,12 @@ import { copyFileSync, existsSync, mkdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cliCommand, home, readJson, readText, stateDir, withLock, writeAtomic } from './files.ts';
+import { plainEnv } from './git.ts';
 import { scrubFile } from './scrub.ts';
 
 const EVERY_MS = 20 * 3600 * 1000;
 const LOCK_MS = 10 * 60 * 1000;
 const SERVICE = ['.app', '.state', '.legacy'];
-const REDIRECTS =
-  /^GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE)$/i;
 const file = () => join(stateDir(), 'backup.json');
 const repo = () => join(home(), '.git');
 
@@ -22,13 +21,12 @@ export interface BackupState {
 export const backupState = (): BackupState => readJson<BackupState>(file()) ?? {};
 
 function run(name: string, args: string[]) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !REDIRECTS.test(k)));
   const res = spawnSync('git', args, {
     cwd: home(),
     encoding: 'utf8',
     timeout: 60000,
     windowsHide: true,
-    env: { ...env, GIT_TERMINAL_PROMPT: '0' },
+    env: { ...plainEnv(), GIT_TERMINAL_PROMPT: '0' },
   });
   if (res.status !== 0) {
     const reason = (res.stderr || res.error?.message || '').trim();
@@ -47,6 +45,7 @@ export function startBackup() {
   if (!existsSync(cli)) return;
   const node = /node(\.exe)?$/i.test(process.execPath) ? process.execPath : 'node';
   spawn(node, [cli, 'backup', '--quiet'], {
+    cwd: home(),
     detached: true,
     stdio: 'ignore',
     windowsHide: true,

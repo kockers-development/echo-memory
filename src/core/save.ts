@@ -18,7 +18,7 @@ import {
 import { scrub } from './scrub.ts';
 import { type State, saveState, trackEdits } from './state.ts';
 import { tokens } from './stem.ts';
-import { clip, localDate } from './words.ts';
+import { clip, localDate, unmute } from './words.ts';
 
 export const KINDS = ['decision', 'gotcha', 'bugfix', 'feature', 'discovery'] as const;
 const RESERVED = /^(memory|con|prn|aux|nul|com\d|lpt\d)$/;
@@ -96,7 +96,7 @@ function fromRoot(file: string, home: Place, place: Place): string {
 }
 
 function replaced(body: string, name: string, change: { old?: string; new?: string }): string {
-  const old = change.old ?? '';
+  const old = unmute(change.old ?? '');
   const at = old ? body.indexOf(old) : -1;
   if (at < 0) {
     throw new Error(
@@ -106,10 +106,11 @@ function replaced(body: string, name: string, change: { old?: string; new?: stri
   if (body.indexOf(old, at + 1) >= 0) {
     throw new Error(`в записи «${name}» текст «${clip(old, 80)}» встречается не один раз`);
   }
-  return body.slice(0, at) + (change.new ?? '') + body.slice(at + old.length);
+  return body.slice(0, at) + unmute(change.new ?? '') + body.slice(at + old.length);
 }
 
 interface Saved {
+  id: string;
   name: string;
   project: string;
   fresh: boolean;
@@ -117,7 +118,7 @@ interface Saved {
 }
 
 function saveRecord(input: RecordInput, home: Place, now: Date): Saved {
-  const given = Array.isArray(input.files) ? input.files.map(String) : undefined;
+  const given = Array.isArray(input.files) ? input.files.map((f) => scrub(String(f))) : undefined;
   const place = targetFor(given ?? [], home);
   const project = register(place);
   const dir = memoryDir(project.id);
@@ -135,8 +136,11 @@ function saveRecord(input: RecordInput, home: Place, now: Date): Saved {
         `записи «${name}» в памяти «${label(project, all)}» нет${names ? `, есть в: ${names} — передай project` : ', а новой нужны title и body'}`,
       );
     }
-    const title = clip(scrub(input.title?.trim() || String(get('description') ?? name)), 200);
-    const text = input.body?.trim() ? input.body : (before?.body ?? '');
+    const title = clip(
+      scrub(unmute(input.title?.trim() ?? '') || String(get('description') ?? name)),
+      200,
+    );
+    const text = input.body?.trim() ? unmute(input.body) : (before?.body ?? '');
     const body = scrub(input.replace ? replaced(text, name, input.replace) : text);
     if (!body.trim()) throw new Error(`запись «${name}» осталась бы пустой`);
     const weight = Number(get('importance')) || 2;
@@ -174,7 +178,13 @@ function saveRecord(input: RecordInput, home: Place, now: Date): Saved {
     }
     writeAtomic(path, stringify({ name, description: title, metadata }, body));
     refreshIndex(dir, (index) => withRecord(index, { name, title, fact }));
-    return { name, project: label(project, loadProjects()), fresh: old === null, lines };
+    return {
+      id: project.id,
+      name,
+      project: label(project, loadProjects()),
+      fresh: old === null,
+      lines,
+    };
   });
 }
 
@@ -202,11 +212,13 @@ export function save(input: SaveInput, state: State, now = new Date()): string {
       failed.push(error instanceof Error ? error.message : String(error));
     }
   }
+  const here = locate(state.cwd).id;
   const report = new Set(state.saved ?? []);
   for (const s of saved) {
     out.push(`${s.fresh ? 'Новая запись' : 'Обновлена'}: ${s.project}:${s.name}`, ...s.lines);
-    if (!report.has(`добавлена ${s.name}`)) {
-      report.add(`${s.fresh ? 'добавлена' : 'обновлена'} ${s.name}`);
+    const shown = s.id === here ? s.name : `${s.project}:${s.name}`;
+    if (!report.has(`добавлена ${shown}`)) {
+      report.add(`${s.fresh ? 'добавлена' : 'обновлена'} ${shown}`);
     }
   }
   if (summed) {

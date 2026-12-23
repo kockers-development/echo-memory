@@ -15,7 +15,7 @@ import {
   saveInstalled,
   willCreate,
 } from './agents/plan.ts';
-import { readJson, stateDir } from './core/files.ts';
+import { logError, readJson, stateDir } from './core/files.ts';
 import { same } from './core/registry.ts';
 
 export const AGENTS: Agent[] = [claude, antigravity, opencode, codex];
@@ -72,6 +72,19 @@ export function copyProgram() {
   }
 }
 
+function dropOldCopies() {
+  const dir = join(stateDir(), 'configs');
+  if (!existsSync(dir)) return;
+  const copies = readdirSync(dir).filter((name) => /^\d{4}(?:-\d\d){5}$/.test(name));
+  for (const name of copies.sort().slice(0, -3)) {
+    try {
+      rmSync(join(dir, name), { recursive: true });
+    } catch (error) {
+      logError('configs', error);
+    }
+  }
+}
+
 const stamp = () => new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
 
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -98,6 +111,7 @@ export function connect(steps: Step[]): string {
     });
     apply(changes, backup);
   });
+  dropOldCopies();
   return backup;
 }
 
@@ -113,5 +127,6 @@ export function disconnect(steps: Step[]): string {
     dropEmpty(now.created);
     saveInstalled({ agents: [], created: [] });
   }
+  dropOldCopies();
   return backup;
 }

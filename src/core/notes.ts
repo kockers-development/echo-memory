@@ -5,7 +5,7 @@ import { field, parse, stringify } from './frontmatter.ts';
 import { COMPACT, compactAt, noteNames, readNotes, withSessions } from './records.ts';
 import { scrub } from './scrub.ts';
 import { type State, shortId } from './state.ts';
-import { clip, localDate } from './words.ts';
+import { clip, localDate, unmute } from './words.ts';
 
 const COMPACT_LIMIT = 20000;
 
@@ -46,7 +46,7 @@ function savedSummary(path: string): Summary {
 export function writeSummary(state: State, dir: string, input: Summary, now: Date): string {
   const old = savedSummary(notePath(state, dir, now));
   const get = (key: keyof Summary) =>
-    (input[key]?.trim() || old[key]?.trim() || '').replace(/^## /gm, '### ');
+    (unmute(input[key]?.trim() ?? '') || old[key]?.trim() || '').replace(/^## /gm, '### ');
   if (!get('title')) throw new Error('итога этой сессии ещё нет: нужны title, done и next');
   const sections = PARTS.map(([key, head]): [string, string] => [head, get(key)]);
   return writeNote(state, dir, { title: get('title'), capture: 'agent', sections }, now);

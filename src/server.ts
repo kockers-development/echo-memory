@@ -19,6 +19,7 @@ import { KINDS, type SaveInput, save } from './core/save.ts';
 import { forget, type Hit, search } from './core/search.ts';
 import { buildStart } from './core/start.ts';
 import { findState, loadState, type State, shortId } from './core/state.ts';
+import { frame } from './core/words.ts';
 
 const IDLE_MS = 5 * 60 * 1000;
 const text = (description: string) => ({ type: 'string', description });
@@ -229,11 +230,11 @@ async function call(name: string, args: Record<string, unknown>, ids: string[]):
   const mine = ids.find(known);
   const current = mine ? shortId(mine) : session;
   const str = (key: string) => (typeof args[key] === 'string' ? (args[key] as string).trim() : '');
-  if (name === 'memory_search') return find(str('query'), str('scope'), current);
+  if (name === 'memory_search') return frame(await find(str('query'), str('scope'), current));
   if (name === 'memory_read') {
     const ids = Array.isArray(args.ids) ? args.ids.map(String) : [];
     const dir = await projectDir(current);
-    return readIds(ids, dir ? (locate(dir).project?.id ?? null) : null);
+    return frame(readIds(ids, dir ? (locate(dir).project?.id ?? null) : null));
   }
   if (name === 'memory_save') {
     const input: SaveInput = {

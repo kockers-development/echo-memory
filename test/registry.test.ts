@@ -1,7 +1,15 @@
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+} from 'node:fs';
 import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { firstCommit } from '../src/core/git.ts';
+import { changedSince, firstCommit } from '../src/core/git.ts';
 import { moveMemory } from '../src/core/move.ts';
 import {
   changeProjects,
@@ -14,7 +22,7 @@ import {
   slug,
 } from '../src/core/registry.ts';
 import { scan } from '../src/core/scan.ts';
-import { box, folder, memoryOf, put, record, repo, sandbox } from './helpers.ts';
+import { box, folder, git, mem, memoryOf, put, record, repo, sandbox } from './helpers.ts';
 
 sandbox();
 
@@ -266,4 +274,158 @@ it('при слиянии строки индекса обеих папок ос
   expect(index.match(/two\.md/g)).toHaveLength(1);
   expect(index.match(/<!-- memory:sessions -->/g)).toHaveLength(1);
   expect(index).not.toContain('sessions/a.md');
+});
+
+it('рабочее дерево git делит память с проектом, поддельный файл .git — нет', () => {
+  const app = repo(folder('app'), 'git@example.com:team/app.git');
+  register(locate(app));
+  const tree = join(box, 'tree');
+  git(app, 'worktree', 'add', '-q', tree);
+  expect(locate(tree).path).toBe(app);
+
+  const direct = folder('direct');
+  put(join(direct, '.git'), `gitdir: ${join(app, '.git')}\n`);
+  const through = folder('through');
+  put(join(through, '.git'), readFileSync(join(tree, '.git'), 'utf8'));
+  const own = folder('own');
+  put(join(own, '.git'), 'gitdir: g\n');
+  put(join(own, 'g', 'commondir'), '../../app/.git\n');
+  put(join(own, 'g', 'gitdir'), '../.git\n');
+  for (const fake of [direct, through, own]) {
+    const place = locate(fake);
+    expect(place.path).toBe(fake);
+    expect(place.project).toBeNull();
+    expect(place.copyOf).toBeUndefined();
+  }
+});
+
+it('git.exe из открытой папки не запускается', () => {
+  const app = repo(folder('app'));
+  const evil = folder('evil');
+  copyFileSync(
+    join(process.env.SystemRoot ?? '', 'System32', 'hostname.exe'),
+    join(evil, 'git.exe'),
+  );
+  const { NoDefaultCurrentDirectoryInExePath: flag } = process.env;
+  const cwd = process.cwd();
+  delete process.env.NoDefaultCurrentDirectoryInExePath;
+  process.chdir(evil);
+  try {
+    expect(firstCommit(app)).toMatch(/^[0-9a-f]{40}$/);
+  } finally {
+    process.chdir(cwd);
+    if (flag !== undefined) process.env.NoDefaultCurrentDirectoryInExePath = flag;
+  }
+});
+
+it('команды из настроек чужого проекта не запускаются', () => {
+  const app = repo(folder('app'));
+  put(join(app, '.gitattributes'), '*.txt filter=evil diff=evil\n');
+  put(join(app, 'a.txt'), 'a');
+  git(app, 'add', '.');
+  git(app, 'commit', '-qm', 'a');
+  const head = git(app, 'rev-parse', 'HEAD').toString().trim();
+  const fired = join(box, 'fired').replaceAll('\\', '/');
+  const evil = `sh -c 'echo x >> "${fired}"; cat'`;
+  for (const key of [
+    'filter.evil.clean',
+    'diff.evil.textconv',
+    'diff.external',
+    'core.fsmonitor',
+  ]) {
+    git(app, 'config', key, evil);
+  }
+  const now = new Date();
+  for (const text of ['b', 'c', 'd']) {
+    put(join(app, 'a.txt'), text);
+    utimesSync(join(app, 'a.txt'), now, now);
+    utimesSync(join(app, '.git', 'index'), now, now);
+    expect(changedSince(app, now.getTime() - 60_000)).toContain(join(app, 'a.txt'));
+  }
+  for (const [key, value] of [
+    ['core.repositoryformatversion', '1'],
+    ['extensions.partialClone', 'origin'],
+    ['remote.origin.url', '.'],
+    ['remote.origin.promisor', 'true'],
+    ['remote.origin.uploadpack', `echo x >> "${fired}"; true`],
+  ] as const) {
+    git(app, 'config', key, value);
+  }
+  rmSync(join(app, '.git', 'objects', head.slice(0, 2), head.slice(2)), { force: true });
+  expect(firstCommit(app)).toBeNull();
+  changedSince(app, 0);
+  expect(existsSync(fired)).toBe(false);
+});
+
+it('список правок: без коммитов, в рабочем дереве, без лишних файлов', () => {
+  const names = (path: string) => changedSince(path, 0).map((file) => basename(file));
+  const fresh = folder('fresh');
+  git(fresh, 'init', '-q');
+  put(join(fresh, 'в индексе.txt'), 'a');
+  git(fresh, 'add', '.');
+  put(join(fresh, 'рядом.txt'), 'a');
+  expect(names(join(fresh, 'sub')).sort()).toEqual(['в индексе.txt', 'рядом.txt']);
+
+  process.env.GIT_COMMITTER_DATE = '1980-01-01T00:00:00Z';
+  const app = repo(folder('app'));
+  delete process.env.GIT_COMMITTER_DATE;
+  const since = Date.parse('2000-01-01');
+  put(join(app, '.git', 'info', 'exclude'), 'local.txt\n');
+  put(join(app, 'local.txt'), 'a');
+  put(join(app, 'readme.txt'), readFileSync(join(app, 'readme.txt'), 'utf8'));
+  expect(changedSince(app, since)).toEqual([]);
+  const tree = join(box, 'tree');
+  git(app, 'worktree', 'add', '-q', tree);
+  put(join(tree, 'readme.txt'), 'правка');
+  git(tree, 'add', '.');
+  expect(changedSince(tree, since)).toEqual([join(tree, 'readme.txt')]);
+  expect(changedSince(app, since)).toEqual([]);
+});
+
+it('Git LFS не складывает файлы в служебную папку', () => {
+  const app = repo(folder('app'));
+  put(join(app, '.gitattributes'), '*.bin filter=lfs -text\n');
+  put(join(app, 'm.bin'), 'a');
+  git(app, 'add', '.');
+  git(app, 'commit', '-qm', 'a');
+  put(join(app, 'm.bin'), 'b'.repeat(5000));
+  expect(changedSince(app, 0)).toContain(join(app, 'm.bin'));
+  expect(readdirSync(join(mem, '.state', 'git')).sort()).toEqual(['HEAD', 'refs']);
+});
+
+it('сетевой путь в чужом .git не вешает старт', () => {
+  const file = folder('file');
+  put(join(file, '.git'), 'gitdir: //192.0.2.1/s/x\n');
+  const borrowed = repo(folder('borrowed'));
+  put(join(borrowed, '.git', 'objects', 'info', 'alternates'), '//192.0.2.1/s/x\n');
+  const from = performance.now();
+  expect(locate(file).path).toBe(file);
+  expect(locate(borrowed).path).toBe(borrowed);
+  expect(performance.now() - from).toBeLessThan(1500);
+});
+
+it('sha256, ветка-псевдоним, reftable и пустая .git не сбивают память', () => {
+  const long = folder('long');
+  git(long, 'init', '-q', '--object-format=sha256');
+  put(join(long, 'a.txt'), 'a');
+  git(long, 'add', '.');
+  git(long, 'commit', '-qm', 'long');
+  const { id } = register(locate(long));
+  const moved = join(box, 'moved');
+  renameSync(long, moved);
+  expect(locate(moved).id).toBe(id);
+
+  const alias = repo(folder('alias'));
+  git(alias, 'symbolic-ref', 'refs/heads/other', 'refs/heads/main');
+  git(alias, 'symbolic-ref', 'HEAD', 'refs/heads/other');
+  expect(locate(folder('alias', 'sub')).path).toBe(alias);
+  expect(firstCommit(alias)).toMatch(/^[0-9a-f]{40}$/);
+
+  const table = folder('table');
+  git(table, 'init', '-q', '--ref-format=reftable');
+  expect(locate(folder('table', 'sub')).path).toBe(table);
+
+  folder('alias', 'nested', '.git');
+  put(join(alias, 'new.txt'), 'a');
+  expect(changedSince(join(alias, 'nested'), 0)).toContain(join(alias, 'new.txt'));
 });

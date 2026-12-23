@@ -1,4 +1,5 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, readdirSync, readFileSync, statSync, symlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -265,4 +266,32 @@ it('неверный ключ: подсказка вместо стека', () =
   const res = cli('search', 'слово', '--project');
   expect(res.err).toContain('ключ без значения');
   expect(res.err).not.toContain('node:internal');
+});
+
+it('занятая старая копия настроек не обрывает установку', async () => {
+  profile();
+  const configs = join(mem, '.state', 'configs');
+  for (const n of [1, 2, 3, 4]) put(join(configs, `2026-01-0${n}-10-00-00`, 'a.json'), '{}');
+  const busy = join(configs, '2026-01-01-10-00-00');
+  const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { cwd: busy });
+  try {
+    expect(() => connect(plan(['claude'], 'install'))).not.toThrow();
+    expect(existsSync(busy)).toBe(true);
+    expect(existsSync(join(configs, '2026-01-02-10-00-00'))).toBe(false);
+  } finally {
+    const closed = once(holder, 'exit');
+    holder.kill();
+    await closed;
+  }
+});
+
+it('хранит три последние копии настроек, чужие папки рядом не трогает', () => {
+  profile();
+  const configs = join(mem, '.state', 'configs');
+  const old = [1, 2, 3, 4].map((n) => `2026-01-0${n}-10-00-00`);
+  for (const name of [...old, 'my-own', '2026-01-01']) put(join(configs, name, 'a.json'), '{}');
+  connect(plan(['claude'], 'install'));
+  const left = readdirSync(configs);
+  expect(left).toEqual(expect.arrayContaining(['my-own', '2026-01-01', ...old.slice(2)]));
+  expect(left).toHaveLength(5);
 });
