@@ -279,7 +279,10 @@ var hooks = () => ({
   UserPromptSubmit: {
     hooks: [call("UserPromptSubmit", "prompt", { prompt: "${prompt}" })]
   },
-  PreToolUse: { matcher: "Read", hooks: [call("PreToolUse", "read", file)] },
+  PreToolUse: {
+    matcher: "Read|Bash|PowerShell",
+    hooks: [call("PreToolUse", "read", { ...file, command: "${tool_input.command}" })]
+  },
   PostToolUse: {
     matcher: "Edit|Write|MultiEdit|NotebookEdit",
     hooks: [call("PostToolUse", "edit", file)]
@@ -530,13 +533,13 @@ function gitRoot(cwd) {
   let dir4 = resolve(cwd);
   for (; ; ) {
     if (`${user}\\`.startsWith(`${dir4.toLowerCase().replace(/\\$/, "")}\\`)) return null;
-    const git2 = join7(dir4, ".git");
-    const stat = statSync2(git2, { throwIfNoEntry: false });
+    const git3 = join7(dir4, ".git");
+    const stat = statSync2(git3, { throwIfNoEntry: false });
     if (stat?.isFile()) {
-      const common = commonDir(git2, dir4);
+      const common = commonDir(git3, dir4);
       return common && /[\\/]\.git$/.test(common) ? dirname3(common) : dir4;
     }
-    if (stat && hasCommit(git2)) return dir4;
+    if (stat && hasCommit(git3)) return dir4;
     const parent = dirname3(dir4);
     if (parent === dir4) return null;
     dir4 = parent;
@@ -546,24 +549,30 @@ function normalizeRemote(url) {
   return url.trim().replace(/^[a-z+]+:\/\//i, "").replace(/^[^@/]+@/, "").replace(":", "/").replace(/\/+$/, "").replace(/\.git$/i, "").toLowerCase();
 }
 function remoteOf(root2) {
-  const git2 = join7(root2, ".git");
-  const stat = statSync2(git2, { throwIfNoEntry: false });
+  const git3 = join7(root2, ".git");
+  const stat = statSync2(git3, { throwIfNoEntry: false });
   if (!stat) return null;
-  const dir4 = stat.isFile() ? commonDir(git2, root2) : git2;
+  const dir4 = stat.isFile() ? commonDir(git3, root2) : git3;
   const config4 = dir4 ? peek(join7(dir4, "config")) : null;
   const section = /\[remote "origin"\]([^[]*)/.exec(config4 ?? "")?.[1];
   const url = /^\s*url\s*=\s*(.+)$/m.exec(section ?? "")?.[1];
   return url ? normalizeRemote(url) : null;
 }
+function git(cwd, ...args2) {
+  const res = spawnSync("git", ["--no-optional-locks", "-C", cwd, ...args2], {
+    encoding: "utf8",
+    timeout: 3e3,
+    maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true
+  });
+  const code = res.error?.code;
+  if (code && code !== "ENOENT") logError(`git ${args2[0]}`, res.error);
+  return res.status === 0 ? res.stdout : "";
+}
 function firstCommit(root2) {
   const known = firsts.get(root2);
   if (known !== void 0) return known;
-  const res = spawnSync("git", ["-C", root2, "rev-list", "--max-parents=0", "HEAD"], {
-    encoding: "utf8",
-    timeout: 3e3,
-    windowsHide: true
-  });
-  const first = res.status === 0 && res.stdout.trim().split("\n").at(-1) || null;
+  const first = git(root2, "rev-list", "--max-parents=0", "HEAD").trim().split("\n").at(-1) || null;
   firsts.set(root2, first);
   return first;
 }
@@ -636,8 +645,8 @@ function isGroup(dir4, projects2) {
   }
 }
 function projectPath(cwd, projects2) {
-  const git2 = gitRoot(cwd);
-  if (git2) return git2;
+  const git3 = gitRoot(cwd);
+  if (git3) return git3;
   const near = projects2.filter((p) => p.path && (same(p.path, cwd) || inside(p.path, cwd))).sort((a, b) => (b.path?.length ?? 0) - (a.path?.length ?? 0))[0];
   if (!near?.path) return resolve2(cwd);
   if (same(near.path, homedir7())) return resolve2(cwd);
@@ -944,7 +953,7 @@ function run3(name, args2) {
   }
   return res.stdout.trimEnd();
 }
-var git = (...args2) => run3(args2[0] ?? "", [`--git-dir=${repo()}`, `--work-tree=${home()}`, ...args2]);
+var git2 = (...args2) => run3(args2[0] ?? "", [`--git-dir=${repo()}`, `--work-tree=${home()}`, ...args2]);
 function hideService() {
   const path = join11(home(), ".gitignore");
   const text2 = readText(path) ?? "";
@@ -954,7 +963,7 @@ function hideService() {
     writeAtomic(path, `${text2}${text2 && !text2.endsWith("\n") ? "\n" : ""}${missing2.join("\n")}
 `);
   }
-  git("rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", ...SERVICE);
+  git2("rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", ...SERVICE);
 }
 function cleanHistory() {
   const old = join11(stateDir(), `history-${Date.now()}`);
@@ -976,11 +985,11 @@ function setRemote(url) {
   return withLock(
     "backup",
     () => {
-      const known = existsSync10(repo()) && git("remote").split("\n").includes("origin");
+      const known = existsSync10(repo()) && git2("remote").split("\n").includes("origin");
       const old = backupState().pushed && existsSync10(repo()) ? null : cleanHistory();
       hideService();
-      scrubAll(git("ls-files", "-z", "-c", "-o", "--exclude-standard").split("\0"));
-      git("remote", known ? "set-url" : "add", "origin", url);
+      scrubAll(git2("ls-files", "-z", "-c", "-o", "--exclude-standard").split("\0"));
+      git2("remote", known ? "set-url" : "add", "origin", url);
       return old;
     },
     LOCK_MS
@@ -993,11 +1002,11 @@ function commit(now) {
     );
   }
   hideService();
-  const changed = git("status", "--porcelain", "-uall", "-z").split("\0");
+  const changed = git2("status", "--porcelain", "-uall", "-z").split("\0");
   scrubAll(changed.map((l) => l.slice(3)));
-  git("add", "-A");
-  if (git("status", "--porcelain") === "") return false;
-  git("commit", "-q", "-m", `memory: ${new Date(now).toISOString().slice(0, 10)}`);
+  git2("add", "-A");
+  if (git2("status", "--porcelain") === "") return false;
+  git2("commit", "-q", "-m", `memory: ${new Date(now).toISOString().slice(0, 10)}`);
   return true;
 }
 var snapshot = (now = Date.now()) => withLock("backup", () => commit(now), LOCK_MS);
@@ -1010,8 +1019,8 @@ function backup(now = Date.now()) {
       write({ ...before, tried: now });
       try {
         const dirty = commit(now);
-        const remote = git("remote") !== "";
-        if (remote) git("push", "-q", "-u", "origin", "HEAD");
+        const remote = git2("remote") !== "";
+        if (remote) git2("push", "-q", "-u", "origin", "HEAD");
         write({ tried: now, pushed: remote ? now : before.pushed, error: null });
         const done = dirty ? "Изменения записаны" : "Изменений нет";
         return remote ? `${done}, внешняя копия свежая` : `${done}, внешняя копия не настроена`;
@@ -1443,6 +1452,7 @@ function tokens(text2) {
 var K1 = 1.2;
 var B = 0.6;
 var KIN = 0.6;
+var CLOSE_ENOUGH = 0.4;
 var WEIGHT = { title: 4, name: 3, files: 1, body: 1 };
 var cache = /* @__PURE__ */ new Map();
 function readDoc(project, ref, path, mtime) {
@@ -1565,7 +1575,8 @@ function search({ text: text2, projects: projects2, own: own2, limit = 8 }) {
     scored.push({ doc, score });
   }
   const terms = new Set(query.flatMap((t) => [t, rootOf(t) ?? t]));
-  return scored.sort((a, b) => b.score - a.score || b.doc.date.localeCompare(a.doc.date)).slice(0, limit).map(({ doc, score }) => ({
+  const top = Math.max(...scored.map((s) => s.score));
+  return scored.filter((s) => s.score >= top * CLOSE_ENOUGH).sort((a, b) => b.score - a.score || b.doc.date.localeCompare(a.doc.date)).slice(0, limit).map(({ doc, score }) => ({
     id: `${names.get(doc.project)}:${doc.ref}`,
     title: doc.title,
     kind: doc.kind,
@@ -1649,7 +1660,7 @@ function buildStart(place, session, limit = START_LIMIT) {
     `Папка памяти: ${place.dir}`,
     ...map(place, projects2),
     "Вопрос о прошлой работе, решении или граблях — сначала memory_search, потом memory_read по id, не угадывай. Нет этих инструментов — ищи по файлам в папке памяти.",
-    `Итог сессии пишет memory_save${id} — по служебной подсказке или по просьбе пользователя, сам заранее не вызывай.`
+    `Новое решение пользователя отменило запись или она устарела — обнови её сразу через memory_save, подсказки не жди. Итог сессии сохраняй туда же${id} — по служебной подсказке или по просьбе пользователя.`
   ];
   if (place.project?.status === "archived") head.splice(1, 0, "Проект в архиве.");
   const draft = notes.find((n) => n.draft);

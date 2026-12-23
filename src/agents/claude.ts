@@ -48,7 +48,10 @@ const hooks = (): Record<string, Json> => ({
   UserPromptSubmit: {
     hooks: [call('UserPromptSubmit', 'prompt', { prompt: '$' + '{prompt}' })],
   },
-  PreToolUse: { matcher: 'Read', hooks: [call('PreToolUse', 'read', file)] },
+  PreToolUse: {
+    matcher: 'Read|Bash|PowerShell',
+    hooks: [call('PreToolUse', 'read', { ...file, command: '$' + '{tool_input.command}' })],
+  },
   PostToolUse: {
     matcher: 'Edit|Write|MultiEdit|NotebookEdit',
     hooks: [call('PostToolUse', 'edit', file)],

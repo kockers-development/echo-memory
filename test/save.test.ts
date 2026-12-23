@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { readText } from '../src/core/files.ts';
 import { field, parse } from '../src/core/frontmatter.ts';
+import { writeCompact } from '../src/core/notes.ts';
+import { readIds } from '../src/core/read.ts';
 import { withRecord, withSessions } from '../src/core/records.ts';
 import { locate, register } from '../src/core/registry.ts';
 import { recordName, save } from '../src/core/save.ts';
@@ -203,4 +205,88 @@ it('потерянная метка сессий не съедает текст'
   expect(twice).toContain('Моё правило');
   expect(twice).not.toContain('Старое');
   expect(twice.match(/memory:sessions -->/g)).toHaveLength(2);
+});
+
+it('итог можно поправить по частям, сводка при сжатии остаётся', () => {
+  const app = folder('app');
+  const state = loadState('11111111', 'claude', app);
+  writeCompact(state, memoryOf(app), 'Суть сжатия');
+  save({ session: { ...session('11111111'), request: 'Просьба' } }, state);
+  save({ session: { id: '11111111', next: 'Релиз\nи отдых' } }, state);
+  const [name] = readdirSync(join(memoryOf(app), 'sessions'));
+  const text = readFileSync(join(memoryOf(app), 'sessions', name ?? ''), 'utf8');
+  expect(text).toContain('description: Итог');
+  expect(text).toContain('## Запрос\n\nПросьба\n');
+  expect(text).toContain('## Сделано\n\nСделали\n');
+  expect(text).toContain('## Дальше\n\nРелиз\nи отдых\n');
+  expect(text).toContain('Суть сжатия');
+  expect(index(app)).toContain('дальше: Релиз');
+});
+
+it('поправить итог, которого нет, нельзя', () => {
+  const state = loadState('11111111', 'claude', folder('app'));
+  expect(save({ session: { id: '11111111', next: 'x' } }, state)).toContain('итога этой сессии');
+  expect(state.saved).toBeNull();
+  expect(() => save({ session: { id: '11111111' } }, state)).toThrow('нечего сохранять');
+});
+
+it('в записи меняется только переданное, фраза — через replace', () => {
+  const app = folder('app');
+  const state = loadState('11111111', 'claude', app);
+  record(app, 'rule', { importance: '3', files: '[a.ts]', kind: 'decision' }, 'Ветка main. Релиз.');
+  const read = () => parse(readFileSync(join(memoryOf(app), 'rule.md'), 'utf8'));
+  const change = (extra: object) => save({ records: [{ name: 'rule', ...extra }] }, state);
+
+  change({ replace: { old: 'main', new: 'develop' } });
+  expect(read().body.trim()).toBe('Ветка develop. Релиз.');
+  expect(field(read().fields, 'description')).toBe('Запись rule');
+  expect(field(read().fields, 'kind')).toBe('decision');
+  expect(field(read().fields, 'files')).toEqual(['a.ts']);
+  expect(field(read().fields, 'importance')).toBe(3);
+
+  expect(change({ replace: { old: 'нет такого', new: 'x' } })).toContain('нет текста');
+  expect(change({ replace: { old: 'е', new: 'x' } })).toContain('не один раз');
+  expect(change({ replace: { old: 'Ветка develop. Релиз.', new: '' } })).toContain('пустой');
+  expect(read().body.trim()).toBe('Ветка develop. Релиз.');
+
+  change({ pinned: false });
+  expect(field(read().fields, 'importance')).toBe(2);
+  expect(save({ records: [{ name: 'none', title: 'x' }] }, state)).toContain(
+    '«none» в памяти «app»',
+  );
+});
+
+it('заголовки внутри итога не съедают соседние разделы', () => {
+  const app = folder('app');
+  const state = loadState('11111111', 'claude', app);
+  const done = 'начало\n## Дальше\nвнутри\n## Сводка при сжатии\nупомянул `## Сводка при сжатии`';
+  save({ session: { ...session('11111111'), done, next: 'настоящее дальше' } }, state);
+  writeCompact(state, memoryOf(app), 'Суть');
+  for (const learned of ['раз', 'два']) save({ session: { id: '11111111', learned } }, state);
+  const [name] = readdirSync(join(memoryOf(app), 'sessions'));
+  const text = readFileSync(join(memoryOf(app), 'sessions', name ?? ''), 'utf8');
+  expect(text).toContain('## Узнали\n\nдва\n');
+  expect(text).toContain('### Дальше\nвнутри\n### Сводка при сжатии\nупомянул');
+  expect(text).toContain('## Дальше\n\nнастоящее дальше\n');
+  expect(text.match(/^## .+$/gm)).toEqual([
+    '## Запрос',
+    '## Узнали',
+    '## Сделано',
+    '## Дальше',
+    '## Сводка при сжатии',
+  ]);
+  const read = readIds([`app:sessions/${name}`], null);
+  expect(read).toContain('настоящее дальше');
+  expect(read).not.toContain('Суть');
+});
+
+it('правка записи соседнего проекта подсказывает, где она лежит', () => {
+  const app = folder('app');
+  const other = folder('other');
+  record(other, 'nest');
+  register(locate(other));
+  const change = { name: 'nest', replace: { old: 'Текст', new: 'Слово' } };
+  const state = loadState('11111111', 'claude', app);
+  expect(save({ records: [change] }, state)).toContain('есть в: other — передай project');
+  expect(save({ records: [change], project: 'other' }, state)).toContain('Обновлена: other:nest');
 });

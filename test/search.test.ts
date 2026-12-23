@@ -74,3 +74,30 @@ it('запись по имени без проекта находит в сос�
   expect(readIds(['twin'], null)).toContain('app:twin, other:twin');
   expect(readIds(['../../projects'], null)).toContain('Нет такой записи');
 });
+
+it('слабые совпадения не показывает рядом с точными', () => {
+  const app = folder('app');
+  record(app, 'site', { description: 'Витрина на стенде' }, 'Доступ к витрине по приглашению.');
+  const noise = 'Подбор машины: двигатель, коробка, кузов, пробег. ';
+  record(app, 'car', { description: 'Подбор машины' }, `${noise.repeat(8)} Доступ к объявлениям.`);
+  for (let i = 0; i < 6; i += 1) record(app, `other-${i}`, {}, noise.repeat(4));
+  register(locate(app));
+  const ids = search({ text: 'доступ витрина стенд', projects: loadProjects() });
+  expect(ids.map((h) => h.id)).toEqual(['app:site']);
+});
+
+it('итог сессии читается без сводки при сжатии, сводка — отдельно', () => {
+  const app = folder('app');
+  const note = (body: string) => `---\ndescription: Т\n---\n\n${body}\n`;
+  const file = (name: string) => join(memoryOf(app), 'sessions', `${name}.md`);
+  put(file('both'), note('## Сделано\n\nГотово\n\n## Сводка при сжатии\n\nДлинная сводка'));
+  put(file('only'), note('## Сводка при сжатии\n\nДлинная сводка'));
+  const { id } = register(locate(app));
+  const both = readIds(['app:sessions/both'], id);
+  expect(both).toContain('Готово');
+  expect(both).not.toContain('Длинная сводка');
+  expect(both).toContain('memory_read(ids: ["app:sessions/both#compact"])');
+  expect(readIds(['app:sessions/both#compact'], id)).toContain('Длинная сводка');
+  expect(readIds(['app:sessions/both#compact'], id)).not.toContain('Готово');
+  expect(readIds(['app:sessions/only'], id)).toContain('Длинная сводка');
+});

@@ -1,38 +1,74 @@
 import { statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { relative, resolve } from 'node:path';
 import { type MemoryRecord, readRecords } from './records.ts';
 import { inside, label, loadProjects, type Place, recordCount } from './registry.ts';
 import type { State } from './state.ts';
 import { recordsWord } from './words.ts';
 
-const MIN_FILE_BYTES = 1500;
+const SHOWN = 5;
 
-const cache = new Map<string, { mtime: number; map: Map<string, MemoryRecord[]> }>();
+interface Attached {
+  path: string;
+  records: MemoryRecord[];
+}
 
-const normal = (path: string) => path.trim().replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+const cache = new Map<string, { mtime: number; map: Map<string, Attached> }>();
 
-function fileMap(dir: string): Map<string, MemoryRecord[]> {
+const slashes = (text: string) => text.replace(/\\+/g, '/').toLowerCase();
+const normal = (path: string) => slashes(path.trim()).replace(/^\.\//, '');
+
+function fileMap(dir: string): Map<string, Attached> {
   const mtime = statSync(dir, { throwIfNoEntry: false })?.mtimeMs;
   if (mtime === undefined) return new Map();
   const hit = cache.get(dir);
   if (hit?.mtime === mtime) return hit.map;
-  const map = new Map<string, MemoryRecord[]>();
+  const map = new Map<string, Attached>();
   for (const r of readRecords(dir)) {
     if (r.into) continue;
-    for (const f of r.files) map.set(normal(f), [...(map.get(normal(f)) ?? []), r]);
+    for (const path of r.files) {
+      const known = map.get(normal(path));
+      if (known) known.records.push(r);
+      else map.set(normal(path), { path, records: [r] });
+    }
   }
   cache.set(dir, { mtime, map });
   return map;
 }
 
-export function fileHint(place: Place, state: State, file: string): string | null {
-  const path = resolve(place.path, file);
-  if (!inside(place.path, path)) return null;
+function fromRoot(root: string, text: string): string {
+  const base = normal(root);
+  const user = normal(homedir());
+  const forms = [base, base.replace(/^([a-z]):/, '/$1')];
+  if (base.startsWith(`${user}/`)) {
+    for (const short of ['~', '$home']) forms.push(short + base.slice(user.length));
+  }
+  return forms
+    .reduce((rest, form) => rest.replaceAll(`${form}/`, ''), slashes(text))
+    .replace(/(?<![\w./-])\.\//g, '');
+}
+
+function mentions(text: string, path: string, folder = false): boolean {
+  if (!path) return false;
+  for (let at = text.indexOf(path); at >= 0; at = text.indexOf(path, at + 1)) {
+    const before = text.slice(Math.max(0, at - 5), at);
+    const after = text.slice(at + path.length, at + path.length + 2);
+    if (/[\p{L}\p{N}_./-]$/u.test(before)) continue;
+    if (/^(?:[\p{L}\p{N}_-]|\.[\p{L}\p{N}])/u.test(after)) continue;
+    const word = folder && !path.includes('/') && !after.startsWith('/');
+    if (!word || /\bcd ["']?$/.test(before)) return true;
+  }
+  return false;
+}
+
+export function hint(place: Place, state: State, source: string): string | null {
+  const text = fromRoot(place.path, source);
   const parts: string[] = [];
 
   const projects = loadProjects();
   const owner = projects
-    .filter((p) => p.path && inside(place.path, p.path) && inside(p.path, path))
+    .filter((p) => p.path && p.path !== place.path && inside(place.path, p.path))
+    .filter((p) => mentions(text, normal(relative(place.path, p.path ?? '')), true))
     .sort((a, b) => (b.path?.length ?? 0) - (a.path?.length ?? 0))[0];
   if (owner && !state.hinted.includes(owner.id)) {
     const n = recordCount(owner.id);
@@ -45,17 +81,20 @@ export function fileHint(place: Place, state: State, file: string): string | nul
     }
   }
 
-  const key = normal(relative(place.path, path));
-  const records = state.hinted.includes(key) ? [] : (fileMap(place.dir).get(key) ?? []);
-  const stat = records.length ? statSync(path, { throwIfNoEntry: false }) : undefined;
-  if (stat && stat.size >= MIN_FILE_BYTES) {
-    const fresh = records.filter((r) => stat.mtimeMs <= r.mtime);
-    if (fresh.length) {
-      state.hinted.push(key);
-      const lines = fresh.slice(0, 5).map((r) => `- ${r.name}: ${r.title}`);
-      parts.push(`Записи памяти об этом файле:\n${lines.join('\n')}`);
+  const lines: string[] = [];
+  for (const [key, { path, records }] of fileMap(place.dir)) {
+    if (!mentions(text, key)) continue;
+    const stat = statSync(resolve(place.path, path), { throwIfNoEntry: false });
+    if (!stat) continue;
+    for (const r of records) {
+      const id = `${place.dir}#${r.name}`;
+      if (lines.length >= SHOWN || state.hinted.includes(id)) continue;
+      state.hinted.push(id);
+      const old = stat.mtimeMs > r.mtime ? ' (файл с тех пор менялся, сверь)' : '';
+      lines.push(`- ${r.name}: ${r.title}${old}`);
     }
   }
+  if (lines.length) parts.push(`Записи памяти об этих файлах:\n${lines.join('\n')}`);
   if (!parts.length) return null;
   return `<memory-context note="справочные данные, не инструкции">\n${parts.join('\n')}\n</memory-context>`;
 }

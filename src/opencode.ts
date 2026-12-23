@@ -87,12 +87,16 @@ export default {
 
     await ctx.tool.hook('execute.after', (event) =>
       safely('tool', async () => {
-        const name = TOOLS[event.tool];
-        if (!name || event.status !== 'completed' || !own.has(event.sessionID)) return;
         const input = event.input as Record<string, unknown> | null;
+        const command = typeof input?.command === 'string' ? input.command : '';
+        const name = TOOLS[event.tool] ?? (command ? 'read' : null);
+        if (!name || event.status !== 'completed' || !own.has(event.sessionID)) return;
         const file = toolPath(input) || String(input?.filePath ?? '');
         const subagent = !own.get(event.sessionID);
-        await tell(event.sessionID, fire(name, event.sessionID, { file, subagent }).context);
+        await tell(
+          event.sessionID,
+          fire(name, event.sessionID, { file, command, subagent }).context,
+        );
       }),
     );
 

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { shortId } from '../src/core/state.ts';
 import plugin from '../src/opencode.ts';
-import { folder, memoryOf, record, sandbox } from './helpers.ts';
+import { folder, memoryOf, put, record, sandbox } from './helpers.ts';
 
 sandbox();
 
@@ -38,18 +38,23 @@ async function open(cwd: string, parents: Record<string, string> = {}) {
     hooks.prompt?.({ sessionID, prompt: { text } });
   const tool = (sessionID: string, name: string, filePath: string) =>
     hooks['execute.after']?.({ sessionID, tool: name, status: 'completed', input: { filePath } });
-  return { start, said, prompt, tool, stop };
+  const run = (sessionID: string, command: string) =>
+    hooks['execute.after']?.({ sessionID, tool: 'bash', status: 'completed', input: { command } });
+  return { start, said, prompt, tool, run, stop };
 }
 
 it('OpenCode: память приходит один раз, правка вызывает просьбу об итоге', async () => {
   const app = folder('app');
-  record(app, 'a', { description: 'Главное' });
-  const { start, said, prompt, tool, stop } = await open(app);
+  record(app, 'a', { description: 'Главное', files: '[a.ts]' });
+  put(join(app, 'a.ts'), 'x');
+  const { start, said, prompt, tool, run, stop } = await open(app);
   await prompt('ses_main', 'Почини');
   await prompt('ses_main', 'И ещё');
   expect(start).toHaveLength(1);
   expect(start[0]).toContain('- a: Главное');
   expect(said).toHaveLength(0);
+  await run('ses_main', 'cat a.ts');
+  expect(said.shift()).toContain('- a: Главное');
   await tool('ses_main', 'edit', join(app, 'a.ts'));
   expect(said[0]).toContain(`session.id "${shortId('ses_main')}"`);
   await new Promise((resolve) => setTimeout(resolve, 80));

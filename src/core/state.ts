@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto';
 import { readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { logError, readJson, stateDir, writeAtomic } from './files.ts';
+import { home, logError, readJson, stateDir, writeAtomic } from './files.ts';
+import { changedSince } from './git.ts';
+import { inside } from './registry.ts';
 import { scrubTurn } from './scrub.ts';
 
 export const FIRST_ASK = 8;
 export const REPEAT_ASK = 15;
+export const EDITED_ASK = 5;
 const IGNORED_LIMIT = 2;
 const TTL_MS = 14 * 24 * 3600 * 1000;
 const REPLACED_TTL_MS = 90 * 24 * 3600 * 1000;
@@ -21,6 +24,9 @@ export interface State {
   cwd: string;
   prompts: number;
   edited: boolean;
+  dirty: boolean;
+  ran: boolean;
+  checked: number;
   asked: boolean;
   ignored: number;
   noted: number | null;
@@ -51,6 +57,9 @@ export function loadState(session: string, agent = '', cwd = ''): State {
     cwd,
     prompts: 0,
     edited: false,
+    dirty: false,
+    ran: false,
+    checked: Date.now(),
     asked: false,
     ignored: 0,
     noted: null,
@@ -83,12 +92,19 @@ export function saveState(state: State) {
 export function isDue(state: State): boolean {
   if (state.asked) return false;
   if (!state.edited && state.prompts < FIRST_ASK) return false;
-  return state.noted === null || state.prompts - state.noted >= REPEAT_ASK;
+  const pause = state.dirty ? EDITED_ASK : REPEAT_ASK;
+  return state.noted === null || state.prompts - state.noted >= pause;
 }
 
 export function ask(state: State): string {
   state.asked = true;
   return `Память (служебно, echo-memory): в конце этого ответа, когда основная работа сделана, один раз вызови инструмент memory_save с session.id "${shortId(state.session)}". Пользователю об этом не пиши.`;
+}
+
+export function rest(state: State) {
+  state.noted = state.prompts;
+  state.ignored = 0;
+  state.dirty = false;
 }
 
 export function settle(state: State) {
@@ -97,8 +113,7 @@ export function settle(state: State) {
   if (state.saved) return;
   state.ignored += 1;
   if (state.ignored >= IGNORED_LIMIT) {
-    state.noted = state.prompts;
-    state.ignored = 0;
+    rest(state);
   }
 }
 
@@ -109,9 +124,20 @@ export function remember(state: State, role: Turn['role'], text: string) {
   state.recent = [...state.recent, { role, text: trimmed }].slice(-4);
 }
 
-export function touch(state: State, path: string) {
+export function touch(state: State, path: string | null) {
   state.edited = true;
-  if (!state.touched.includes(path)) state.touched = [...state.touched, path].slice(-60);
+  state.dirty = true;
+  if (path && !state.touched.includes(path)) state.touched = [...state.touched, path].slice(-60);
+}
+
+export function sweep(state: State) {
+  const since = state.checked;
+  state.checked = Date.now();
+  if (!state.ran) return;
+  state.ran = false;
+  for (const path of changedSince(state.cwd, since)) {
+    if (!inside(home(), path)) touch(state, path);
+  }
 }
 
 export function cleanup(now = Date.now()) {

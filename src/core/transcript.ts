@@ -3,6 +3,7 @@ import { remember, type State, touch } from './state.ts';
 
 const READ_LIMIT = 16 * 1024 * 1024;
 const EDIT = /^(Edit|Write|MultiEdit|NotebookEdit|write_file|edit_file|apply_patch)$/;
+const SHELL = /^(run_command|exec|exec_command|shell|shell_command)$/;
 
 type Json = Record<string, unknown>;
 const obj = (v: unknown): Json => (v && typeof v === 'object' ? (v as Json) : {});
@@ -76,6 +77,7 @@ function antigravity(e: Json, state: State) {
       }
     }
     for (const call of list(calls)) {
+      if (SHELL.test(str(call.name))) state.ran = true;
       if (!EDIT.test(str(call.name))) continue;
       const path = toolPath(call.args);
       if (path) touch(state, path);
@@ -100,6 +102,7 @@ function codex(e: Json, state: State) {
         .join('\n'),
     );
   }
+  if (/_call$/.test(str(payload.type)) && SHELL.test(str(payload.name))) state.ran = true;
   if (/_call$/.test(str(payload.type)) && EDIT.test(str(payload.name))) {
     const patch = str(payload.input) || str(payload.arguments);
     for (const path of patchPaths(patch)) touch(state, path);

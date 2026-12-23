@@ -8,6 +8,7 @@ import { clip } from './words.ts';
 const K1 = 1.2;
 const B = 0.6;
 const KIN = 0.6;
+const CLOSE_ENOUGH = 0.4;
 const WEIGHT = { title: 4, name: 3, files: 1, body: 1 };
 
 interface Doc {
@@ -171,7 +172,9 @@ export function search({ text, projects, own, limit = 8 }: Query): Hit[] {
     scored.push({ doc, score });
   }
   const terms = new Set(query.flatMap((t) => [t, rootOf(t) ?? t]));
+  const top = Math.max(...scored.map((s) => s.score));
   return scored
+    .filter((s) => s.score >= top * CLOSE_ENOUGH)
     .sort((a, b) => b.score - a.score || b.doc.date.localeCompare(a.doc.date))
     .slice(0, limit)
     .map(({ doc, score }) => ({

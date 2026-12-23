@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { home } from './files.ts';
-import { fileHint } from './hints.ts';
+import { hint } from './hints.ts';
 import { refreshIndex, writeCompact, writeDraft } from './notes.ts';
 import { inside, locate, memoryDir, register } from './registry.ts';
 import { scrubFile } from './scrub.ts';
@@ -16,10 +16,10 @@ import {
   saveState,
   settle,
   shortId,
+  sweep,
   touch,
 } from './state.ts';
 import { catchUp } from './transcript.ts';
-import { recordsWord } from './words.ts';
 
 export interface HookInput {
   agent: string;
@@ -28,6 +28,7 @@ export interface HookInput {
   prompt?: string;
   transcript?: string;
   file?: string;
+  command?: string;
   summary?: string;
   subagent?: boolean;
 }
@@ -36,6 +37,9 @@ export interface HookOutput {
   context?: string;
   status?: string;
 }
+
+const AUTOMATIC =
+  /^\s*<(?:task-notification|agent-message|ci-monitor-event|side-sessions-event)[\s>]/;
 
 function open(input: HookInput): State {
   const state = loadState(input.session, input.agent, input.cwd);
@@ -49,6 +53,7 @@ function start(input: HookInput): HookOutput {
   state.cwd = input.cwd;
   state.agent = input.agent;
   state.hinted = [];
+  state.checked = Date.now();
   saveState(state);
   cleanup();
   const { text, status } = buildStart(locate(input.cwd), shortId(input.session));
@@ -62,7 +67,9 @@ function due(state: State): HookOutput {
 }
 
 function prompt(input: HookInput): HookOutput {
+  if (AUTOMATIC.test(input.prompt ?? '')) return {};
   const state = open(input);
+  sweep(state);
   settle(state);
   state.saved = null;
   state.prompts += 1;
@@ -75,6 +82,7 @@ function invocation(input: HookInput): HookOutput {
   const before = state.prompts;
   catchUp(state, input.transcript);
   if (state.prompts > before) {
+    sweep(state);
     settle(state);
     state.saved = null;
   }
@@ -82,11 +90,13 @@ function invocation(input: HookInput): HookOutput {
 }
 
 function read(input: HookInput): HookOutput {
-  if (!input.file) return {};
+  if (!input.file && !input.command) return {};
   const state = open(input);
+  const place = locate(state.cwd);
   const known = state.hinted.length;
-  const context = fileHint(locate(state.cwd), state, input.file);
-  if (state.hinted.length !== known) saveState(state);
+  const context = hint(place, state, input.command || resolve(place.path, input.file ?? ''));
+  if (input.command) state.ran = true;
+  if (input.command || state.hinted.length !== known) saveState(state);
   return context ? { context } : {};
 }
 
@@ -97,8 +107,7 @@ function edit(input: HookInput): HookOutput {
     if (path.toLowerCase().endsWith('.md')) scrubFile(path);
     return {};
   }
-  if (path) touch(state, path);
-  else state.edited = true;
+  touch(state, path);
   if (input.subagent) {
     saveState(state);
     return {};
@@ -110,17 +119,18 @@ function stop(input: HookInput): HookOutput {
   if (input.subagent) return {};
   const state = open(input);
   catchUp(state, input.transcript);
+  sweep(state);
   const saved = state.saved;
   settle(state);
   state.saved = null;
   saveState(state);
-  if (!saved) return {};
-  return { status: `Память: сохранено${saved.length ? `, +${recordsWord(saved.length)}` : ''}` };
+  return saved?.length ? { status: `Память: ${saved.join(', ')}` } : {};
 }
 
 function end(input: HookInput): HookOutput {
   const state = open(input);
   catchUp(state, input.transcript);
+  sweep(state);
   saveState(state);
   if (!state.edited && state.prompts < FIRST_ASK) return {};
   const dir = memoryDir(register(locate(state.cwd)).id);

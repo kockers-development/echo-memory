@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { logError } from './files.ts';
 
 const firsts = new Map<string, string | null>();
 
@@ -70,15 +71,37 @@ export function remoteOf(root: string): string | null {
   return url ? normalizeRemote(url) : null;
 }
 
+function git(cwd: string, ...args: string[]): string {
+  const res = spawnSync('git', ['--no-optional-locks', '-C', cwd, ...args], {
+    encoding: 'utf8',
+    timeout: 3000,
+    maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
+  });
+  const code = (res.error as NodeJS.ErrnoException | undefined)?.code;
+  if (code && code !== 'ENOENT') logError(`git ${args[0]}`, res.error);
+  return res.status === 0 ? res.stdout : '';
+}
+
+export function changedSince(cwd: string, since: number): string[] {
+  const root = git(cwd, 'rev-parse', '--show-toplevel').trim();
+  if (!root) return [];
+  const status = git(cwd, 'status', '--porcelain', '--no-renames', '-uall', '-z').split('\0');
+  const open = status
+    .map((line) => line.slice(3))
+    .filter((name) => {
+      const stat = name && statSync(join(root, name), { throwIfNoEntry: false });
+      return stat && stat.mtimeMs >= since;
+    });
+  const after = `--since=${new Date(since).toISOString()}`;
+  const committed = git(cwd, 'log', after, '--format=', '--name-only', '-z').split('\0');
+  return [...new Set([...open, ...committed])].filter(Boolean).map((name) => resolve(root, name));
+}
+
 export function firstCommit(root: string): string | null {
   const known = firsts.get(root);
   if (known !== undefined) return known;
-  const res = spawnSync('git', ['-C', root, 'rev-list', '--max-parents=0', 'HEAD'], {
-    encoding: 'utf8',
-    timeout: 3000,
-    windowsHide: true,
-  });
-  const first = (res.status === 0 && res.stdout.trim().split('\n').at(-1)) || null;
+  const first = git(root, 'rev-list', '--max-parents=0', 'HEAD').trim().split('\n').at(-1) || null;
   firsts.set(root, first);
   return first;
 }

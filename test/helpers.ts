@@ -54,7 +54,7 @@ export function record(path: string, name: string, meta: Record<string, string> 
   );
 }
 
-const git = (cwd: string, ...args: string[]) =>
+export const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
     cwd,
     stdio: 'pipe',

@@ -1,7 +1,8 @@
+import { existsSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { readText, stateDir, withLock, writeAtomic } from './files.ts';
 import { type Fields, field, parse, stringify } from './frontmatter.ts';
-import { refreshIndex, writeNote } from './notes.ts';
+import { refreshIndex, type Summary, writeSummary } from './notes.ts';
 import { readRecords, recordNames, withRecord } from './records.ts';
 import {
   findProject,
@@ -15,7 +16,7 @@ import {
   register,
 } from './registry.ts';
 import { scrub } from './scrub.ts';
-import { type State, saveState } from './state.ts';
+import { rest, type State, saveState, sweep } from './state.ts';
 import { tokens } from './stem.ts';
 import { clip, localDate } from './words.ts';
 
@@ -23,22 +24,16 @@ export const KINDS = ['decision', 'gotcha', 'bugfix', 'feature', 'discovery'] as
 const RESERVED = /^(memory|con|prn|aux|nul|com\d|lpt\d)$/;
 
 export interface SaveInput {
-  session?: {
-    id?: string;
-    title?: string;
-    request?: string;
-    learned?: string;
-    done?: string;
-    next?: string;
-  };
+  session?: Summary & { id?: string };
   records?: RecordInput[];
   project?: string;
 }
 
 export interface RecordInput {
   name: string;
-  title: string;
-  body: string;
+  title?: string;
+  body?: string;
+  replace?: { old?: string; new?: string };
   kind?: string;
   type?: string;
   files?: string[];
@@ -100,6 +95,20 @@ function fromRoot(file: string, home: Place, place: Place): string {
   return !path || path.startsWith('..') || isAbsolute(path) ? file : path.replace(/\\/g, '/');
 }
 
+function replaced(body: string, name: string, change: { old?: string; new?: string }): string {
+  const old = change.old ?? '';
+  const at = old ? body.indexOf(old) : -1;
+  if (at < 0) {
+    throw new Error(
+      `в записи «${name}» нет текста «${clip(old, 80)}». Сверь его через memory_read`,
+    );
+  }
+  if (body.indexOf(old, at + 1) >= 0) {
+    throw new Error(`в записи «${name}» текст «${clip(old, 80)}» встречается не один раз`);
+  }
+  return body.slice(0, at) + (change.new ?? '') + body.slice(at + old.length);
+}
+
 interface Saved {
   name: string;
   project: string;
@@ -108,21 +117,29 @@ interface Saved {
 }
 
 function saveRecord(input: RecordInput, home: Place, now: Date): Saved {
-  if (!input?.title?.trim() || !input.body?.trim()) {
-    throw new Error(`записи «${input?.name}» нужны title и body`);
-  }
   const given = Array.isArray(input.files) ? input.files.map(String) : undefined;
   const place = targetFor(given ?? [], home);
   const project = register(place);
   const dir = memoryDir(project.id);
   const name = fileName(dir, String(input.name ?? ''));
   const path = join(dir, `${name}.md`);
-  const title = clip(scrub(input.title), 200);
-  const body = scrub(input.body);
   return withLock(`record-${project.id}-${name}`, () => {
     const old = readText(path);
     const before = old === null ? null : parse(old);
     const get = (key: string) => (before ? field(before.fields, key) : undefined);
+    if (!before && !(input.title?.trim() && input.body?.trim())) {
+      const all = loadProjects();
+      const other = all.filter((p) => existsSync(join(memoryDir(p.id), `${name}.md`)));
+      const names = other.map((p) => label(p, all)).join(', ');
+      throw new Error(
+        `записи «${name}» в памяти «${label(project, all)}» нет${names ? `, есть в: ${names} — передай project` : ', а новой нужны title и body'}`,
+      );
+    }
+    const title = clip(scrub(input.title?.trim() || String(get('description') ?? name)), 200);
+    const text = input.body?.trim() ? input.body : (before?.body ?? '');
+    const body = scrub(input.replace ? replaced(text, name, input.replace) : text);
+    if (!body.trim()) throw new Error(`запись «${name}» осталась бы пустой`);
+    const weight = Number(get('importance')) || 2;
     const seen = before ? (Number(get('seen')) || 1) + 1 : 1;
     const fact = seen >= 2;
     const files = given?.map((f) => fromRoot(f, home, place)) ?? get('files');
@@ -133,7 +150,7 @@ function saveRecord(input: RecordInput, home: Place, now: Date): Saved {
       kind: kind ?? 'discovery',
       status: fact ? 'fact' : 'observation',
       seen,
-      importance: input.pinned ? 3 : (get('importance') ?? 2),
+      importance: input.pinned ? 3 : input.pinned === false ? Math.min(weight, 2) : weight,
       ...(Array.isArray(files) && files.length ? { files } : {}),
       updated: localDate(now),
     };
@@ -170,9 +187,10 @@ export function save(input: SaveInput, state: State, now = new Date()): string {
   const place = named ? placeOf(named) : locate(state.cwd);
   const records = input.records ?? [];
   if (!Array.isArray(records)) throw new Error('records — это массив записей');
-  const session = input.session;
-  if (!session?.title?.trim() && !records.length) {
-    throw new Error('нечего сохранять: нужны session.title или records');
+  const { id: _, ...summary } = input.session ?? {};
+  const summed = Object.values(summary).some((v) => typeof v === 'string' && v.trim());
+  if (!summed && !records.length) {
+    throw new Error('нечего сохранять: нужны session или records');
   }
   const out: string[] = [];
   const saved: Saved[] = [];
@@ -184,30 +202,25 @@ export function save(input: SaveInput, state: State, now = new Date()): string {
       failed.push(error instanceof Error ? error.message : String(error));
     }
   }
-  if (session?.title?.trim()) {
-    const project = register(place);
-    const dir = memoryDir(project.id);
-    const path = writeNote(
-      state,
-      dir,
-      {
-        title: session.title,
-        capture: 'agent',
-        sections: [
-          ['## Запрос', session.request ?? ''],
-          ['## Узнали', session.learned ?? ''],
-          ['## Сделано', session.done ?? ''],
-          ['## Дальше', session.next ?? ''],
-        ],
-      },
-      now,
-    );
-    refreshIndex(dir);
-    state.noted = state.prompts;
-    state.ignored = 0;
-    out.push(`Итог сессии сохранён: ${path}`);
+  const report = new Set(state.saved ?? []);
+  for (const s of saved) {
+    if (!report.has(`добавлена ${s.name}`))
+      report.add(`${s.fresh ? 'добавлена' : 'обновлена'} ${s.name}`);
   }
-  state.saved = [...(state.saved ?? []), ...saved.filter((s) => s.fresh).map((s) => s.name)];
+  if (summed) {
+    try {
+      const dir = memoryDir(register(place).id);
+      const path = writeSummary(state, dir, summary, now);
+      refreshIndex(dir);
+      sweep(state);
+      rest(state);
+      report.add('сохранён итог сессии');
+      out.push(`Итог сессии сохранён: ${path}`);
+    } catch (error) {
+      failed.push(error instanceof Error ? error.message : String(error));
+    }
+  }
+  if (report.size) state.saved = [...report];
   saveState(state);
   for (const s of saved) {
     out.push(`${s.fresh ? 'Новая запись' : 'Обновлена'}: ${s.project}:${s.name}`, ...s.lines);

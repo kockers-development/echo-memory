@@ -1,12 +1,12 @@
 import { appendFileSync, readdirSync, readFileSync, statSync, utimesSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { handle } from '../src/core/events.ts';
 import { locate, register } from '../src/core/registry.ts';
 import { save } from '../src/core/save.ts';
-import { FIRST_ASK, loadState, REPEAT_ASK, shortId } from '../src/core/state.ts';
+import { EDITED_ASK, FIRST_ASK, loadState, REPEAT_ASK, shortId } from '../src/core/state.ts';
 import { readSince } from '../src/core/transcript.ts';
-import { box, folder, memoryOf, put, record, sandbox } from './helpers.ts';
+import { box, folder, git, memoryOf, put, record, repo, sandbox } from './helpers.ts';
 
 sandbox();
 
@@ -48,14 +48,24 @@ it('дважды проигнорировали — не пристаёт каж
   expect(asked).toEqual([true, false, false, false, false]);
 });
 
-it('строка статуса появляется после сохранения', () => {
+it('строка статуса называет, что записано', () => {
   const app = folder('app');
+  record(app, 'old');
   handle('prompt', input(app, { prompt: 'x' }));
   save(
     { records: [{ name: 'a', title: 'А', body: 'б', kind: 'gotcha' }] },
     loadState(id, 'claude', app),
   );
-  expect(handle('stop', input(app)).status).toBe('Память: сохранено, +1 запись');
+  save(
+    {
+      session: { id: shortId(id), title: 'Итог', next: 'Релиз' },
+      records: [{ name: 'old', title: 'Новый заголовок' }],
+    },
+    loadState(id, 'claude', app),
+  );
+  expect(handle('stop', input(app)).status).toBe(
+    'Память: добавлена a, обновлена old, сохранён итог сессии',
+  );
   expect(handle('stop', input(app)).status).toBeUndefined();
 });
 
@@ -123,7 +133,7 @@ it('Antigravity: правка файла видна по вызовам в пе�
   expect(loadState(id).touched).toEqual(['C:\\x\\a.ts']);
 });
 
-it('чтение файла: подсказка о записи один раз и только если файл не менялся', () => {
+it('чтение файла: подсказка о записи один раз', () => {
   const app = folder('app');
   const file = join(app, 'src', 'a.ts');
   put(file, 'x'.repeat(2000));
@@ -184,4 +194,100 @@ it('черновик не попадает к соседу с тем же клю
   handle('end', input(b));
   expect(() => notes(a)).toThrow();
   expect(readdirSync(join(locate(b).dir, 'sessions'))).toHaveLength(1);
+});
+
+it('уведомление о фоновой задаче — не сообщение пользователя', () => {
+  const app = folder('app');
+  handle('edit', input(app, { file: join(app, 'a.ts'), subagent: true }));
+  const task = '<task-notification>\n<task-id>x</task-id>\n</task-notification>';
+  const report = '<agent-message from="x">\nотчёт\n</agent-message>';
+  for (const prompt of [task, report]) {
+    expect(handle('prompt', input(app, { prompt })).context).toBeUndefined();
+  }
+  expect(loadState(id)).toMatchObject({ prompts: 0, first: null });
+  expect(handle('prompt', input(app, { prompt: 'дальше' })).context).toContain('memory_save');
+});
+
+it('после новых правок просит итог раньше', () => {
+  const app = folder('app');
+  const asked: number[] = [];
+  for (let n = 1; n <= FIRST_ASK + REPEAT_ASK; n += 1) {
+    if (handle('prompt', input(app, { prompt: `сообщение ${n}` })).context) {
+      asked.push(n);
+      save({ session: { id: shortId(id), title: 'Итог' } }, loadState(id, 'claude', app));
+    }
+    if (n === FIRST_ASK + 1) handle('edit', input(app, { file: join(app, 'a.ts') }));
+    handle('stop', input(app));
+  }
+  expect(asked).toEqual([FIRST_ASK, FIRST_ASK + EDITED_ASK]);
+});
+
+it('команда терминала: подсказка о записях к файлам из неё', () => {
+  const app = folder('My App');
+  put(join(app, '.github', 'ci.yml'), 'x');
+  put(join(app, 'src', 'a.ts'), 'x');
+  record(app, 'deploy', { files: '[.github/ci.yml, src/a.ts]', description: 'Выкладка' });
+  register(locate(app));
+  const run = (session: string, command: string) =>
+    handle('read', { agent: 'claude', session, cwd: app, command }).context;
+  const posix = app.replace(/\\/g, '/').replace(/^([A-Z]):/, (_, d) => `/${d.toLowerCase()}`);
+  for (const [n, command] of [
+    "sed -i 's/a/b/' .github/ci.yml",
+    'cat ./src/a.ts | head',
+    `Get-Content "${app}\\src\\a.ts"`,
+    `python - <<'E'\nopen('${posix}/src/a.ts')\nE`,
+  ].entries()) {
+    expect(run(`run-${n}`, command), command).toContain('- deploy: Выкладка');
+    expect(run(`run-${n}`, command)).toBeUndefined();
+  }
+  for (const command of ['cat other/src/a.ts', 'cat src/a.tsx', 'cat src/a.ts.map', 'ls']) {
+    expect(run('run-none', command), command).toBeUndefined();
+  }
+});
+
+it('файл менялся после записи — подсказка просит сверить', () => {
+  const app = folder('app');
+  record(app, 'about-a', { files: '[a.ts]', description: 'Про файл' });
+  put(join(app, 'a.ts'), 'x');
+  utimesSync(join(app, 'a.ts'), new Date(2090, 1, 1), new Date(2090, 1, 1));
+  register(locate(app));
+  expect(handle('read', input(app, { command: 'cat a.ts' })).context).toContain(
+    '- about-a: Про файл (файл с тех пор менялся, сверь)',
+  );
+});
+
+it('правки через терминал видны по git: и открытые, и закоммиченные', () => {
+  process.env.GIT_COMMITTER_DATE = '2020-01-01T00:00:00Z';
+  const app = repo(folder('app'));
+  delete process.env.GIT_COMMITTER_DATE;
+  put(join(app, 'old.ts'), 'x');
+  utimesSync(join(app, 'old.ts'), new Date(2020, 1, 1), new Date(2020, 1, 1));
+  handle('prompt', input(app, { prompt: 'поправь' }));
+  handle('read', input(app, { command: 'git log' }));
+  handle('stop', input(app));
+  expect(loadState(id).edited).toBe(false);
+
+  handle('read', input(app, { command: 'сборка' }));
+  put(join(app, 'new', 'deep.ts'), 'x');
+  save({ session: { id: shortId(id), title: 'Итог' } }, loadState(id, 'claude', app));
+  handle('stop', input(app));
+  expect(loadState(id).touched.map((f) => basename(f))).toEqual(['deep.ts']);
+  expect(loadState(id).dirty).toBe(false);
+  handle('read', input(app, { command: 'коммит' }));
+  git(app, 'add', 'new');
+  git(app, 'commit', '-qm', 'x');
+  handle('stop', input(app));
+  expect(loadState(id)).toMatchObject({ dirty: true, ran: false });
+});
+
+it('имя вложенного проекта обычным словом — не обращение к нему', () => {
+  const group = folder('Group');
+  const inner = folder('Group', 'docs');
+  put(join(inner, 'package.json'), '{}');
+  record(inner, 'a');
+  register(locate(group));
+  register(locate(inner));
+  const run = (command: string) => handle('read', input(group, { command })).context;
+  expect(run('git commit -m "fix docs menu"')).toBeUndefined();
+  expect(run('cd docs && ls')).toContain('memory_start(project: "docs")');
 });

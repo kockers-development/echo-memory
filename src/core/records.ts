@@ -6,6 +6,7 @@ import { type Fields, field, parse } from './frontmatter.ts';
 export const OPEN = '<!-- memory:sessions -->';
 export const CLOSE = '<!-- /memory:sessions -->';
 export const COMPACT = '## Сводка при сжатии';
+export const compactAt = (text: string) => new RegExp(`^${COMPACT}$`, 'm').exec(text)?.index ?? -1;
 
 export interface MemoryRecord {
   file: string;

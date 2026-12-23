@@ -54,10 +54,10 @@ const TOOLS = [
   },
   {
     name: 'memory_save',
-    description: `Сохранить итог сессии и новые записи одним вызовом. Вызывай по служебной подсказке или по просьбе пользователя.
-session — итог всей сессии, конкретно: файлы, решения, причины. Повторный вызов заменяет итог.
+    description: `Сохранить итог сессии и записи одним вызовом. Новое решение пользователя отменило запись или она устарела — обнови её сразу. Итог сессии — по служебной подсказке или по просьбе пользователя.
+session — итог всей сессии, конкретно: файлы, решения, причины. Для нового нужны title, done и next; итог уже есть — передай id и только то, что изменилось.
 records — только знание, которое пригодится потом и которого нет в коде, git, README и правилах проекта. Нечего записать — не передавай. Виды: decision — выбор и причина; gotcha — неочевидное поведение; bugfix — корень бага и исправление; feature — что появилось и где искать; discovery — факт о коде, окружении или людях.
-Запись с тем же name заменяется: передай полный новый текст. Прежде чем заводить новую, посмотри, нет ли похожей в индексе. Пиши по-русски, без паролей и токенов.`,
+Для новой записи нужны title, body и kind. Запись с таким name уже есть — передай только то, что меняется, фразу в тексте правь через replace. Прежде чем заводить новую, посмотри, нет ли похожей в индексе. Пиши по-русски, без паролей и токенов.`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -71,7 +71,7 @@ records — только знание, которое пригодится по�
             done: text('Что сделано'),
             next: text('С чего продолжить; первая строка попадёт в старт следующей сессии'),
           },
-          required: ['id', 'title', 'done', 'next'],
+          required: ['id'],
         },
         records: {
           type: 'array',
@@ -82,6 +82,15 @@ records — только знание, которое пригодится по�
               name: text('Имя файла: латиница, kebab-case'),
               title: text('Одна строка: по ней решают, читать ли запись'),
               body: text('Факт. Для decision, gotcha и bugfix — ещё почему и как применять'),
+              replace: {
+                type: 'object',
+                description: 'Заменить фрагмент body существующей записи',
+                properties: {
+                  old: text('Точный текст из записи, встречается в ней один раз'),
+                  new: text('Новый текст, пустой — удалить фрагмент'),
+                },
+                required: ['old', 'new'],
+              },
               kind: { type: 'string', enum: [...KINDS] },
               type: {
                 type: 'string',
@@ -95,10 +104,11 @@ records — только знание, которое пригодится по�
               },
               pinned: {
                 type: 'boolean',
-                description: 'Показывать целиком в каждой сессии. Только по просьбе пользователя',
+                description:
+                  'true — показывать целиком в каждой сессии, false — открепить, без поля — как было. Только по просьбе пользователя',
               },
             },
-            required: ['name', 'title', 'body', 'kind'],
+            required: ['name'],
           },
         },
         project: text('Имя другого проекта, если сохраняешь не в текущий'),
@@ -262,6 +272,7 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     let out = '{}';
     try {
       const get = (key: string) => (typeof args[key] === 'string' ? (args[key] as string) : '');
+      const filled = (key: string) => (given(get(key)) ? get(key) : '');
       const event = get('event');
       const result = handle(event, {
         agent: get('agent'),
@@ -269,8 +280,9 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
         cwd: get('cwd'),
         prompt: get('prompt'),
         transcript: get('transcript'),
-        file: get('file'),
-        subagent: given(get('subagent')),
+        file: filled('file'),
+        command: filled('command'),
+        subagent: Boolean(filled('subagent')),
       });
       session = shortId(get('session'));
       out = JSON.stringify(render(get('agent'), get('name'), result) ?? {});
