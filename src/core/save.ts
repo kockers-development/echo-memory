@@ -16,7 +16,7 @@ import {
   register,
 } from './registry.ts';
 import { scrub } from './scrub.ts';
-import { rest, type State, saveState, sweep } from './state.ts';
+import { type State, saveState, trackEdits } from './state.ts';
 import { tokens } from './stem.ts';
 import { clip, localDate } from './words.ts';
 
@@ -204,27 +204,27 @@ export function save(input: SaveInput, state: State, now = new Date()): string {
   }
   const report = new Set(state.saved ?? []);
   for (const s of saved) {
-    if (!report.has(`добавлена ${s.name}`))
+    out.push(`${s.fresh ? 'Новая запись' : 'Обновлена'}: ${s.project}:${s.name}`, ...s.lines);
+    if (!report.has(`добавлена ${s.name}`)) {
       report.add(`${s.fresh ? 'добавлена' : 'обновлена'} ${s.name}`);
+    }
   }
   if (summed) {
     try {
       const dir = memoryDir(register(place).id);
-      const path = writeSummary(state, dir, summary, now);
+      out.push(`Итог сессии сохранён: ${writeSummary(state, dir, summary, now)}`);
       refreshIndex(dir);
-      sweep(state);
-      rest(state);
+      trackEdits(state);
+      state.noted = state.prompts;
+      state.ignored = 0;
+      state.edited = false;
       report.add('сохранён итог сессии');
-      out.push(`Итог сессии сохранён: ${path}`);
     } catch (error) {
       failed.push(error instanceof Error ? error.message : String(error));
     }
   }
   if (report.size) state.saved = [...report];
   saveState(state);
-  for (const s of saved) {
-    out.push(`${s.fresh ? 'Новая запись' : 'Обновлена'}: ${s.project}:${s.name}`, ...s.lines);
-  }
   if (failed.length) out.push(...failed.map((f) => `Не сохранено: ${f}`));
   return out.join('\n');
 }

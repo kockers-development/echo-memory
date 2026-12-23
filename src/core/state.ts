@@ -24,7 +24,6 @@ export interface State {
   cwd: string;
   prompts: number;
   edited: boolean;
-  dirty: boolean;
   ran: boolean;
   checked: number;
   asked: boolean;
@@ -57,7 +56,6 @@ export function loadState(session: string, agent = '', cwd = ''): State {
     cwd,
     prompts: 0,
     edited: false,
-    dirty: false,
     ran: false,
     checked: Date.now(),
     asked: false,
@@ -92,7 +90,7 @@ export function saveState(state: State) {
 export function isDue(state: State): boolean {
   if (state.asked) return false;
   if (!state.edited && state.prompts < FIRST_ASK) return false;
-  const pause = state.dirty ? EDITED_ASK : REPEAT_ASK;
+  const pause = state.edited && state.ignored < IGNORED_LIMIT ? EDITED_ASK : REPEAT_ASK;
   return state.noted === null || state.prompts - state.noted >= pause;
 }
 
@@ -101,20 +99,12 @@ export function ask(state: State): string {
   return `Память (служебно, echo-memory): в конце этого ответа, когда основная работа сделана, один раз вызови инструмент memory_save с session.id "${shortId(state.session)}". Пользователю об этом не пиши.`;
 }
 
-export function rest(state: State) {
-  state.noted = state.prompts;
-  state.ignored = 0;
-  state.dirty = false;
-}
-
 export function settle(state: State) {
   if (!state.asked) return;
   state.asked = false;
   if (state.saved) return;
   state.ignored += 1;
-  if (state.ignored >= IGNORED_LIMIT) {
-    rest(state);
-  }
+  if (state.ignored >= IGNORED_LIMIT) state.noted = state.prompts;
 }
 
 export function remember(state: State, role: Turn['role'], text: string) {
@@ -126,11 +116,10 @@ export function remember(state: State, role: Turn['role'], text: string) {
 
 export function touch(state: State, path: string | null) {
   state.edited = true;
-  state.dirty = true;
   if (path && !state.touched.includes(path)) state.touched = [...state.touched, path].slice(-60);
 }
 
-export function sweep(state: State) {
+export function trackEdits(state: State) {
   const since = state.checked;
   state.checked = Date.now();
   if (!state.ran) return;

@@ -1124,6 +1124,7 @@ import { readdirSync as readdirSync5, readFileSync as readFileSync3, statSync as
 import { join as join12 } from "node:path";
 var OPEN = "<!-- memory:sessions -->";
 var CLOSE = "<!-- /memory:sessions -->";
+var COMPACT = "## Сводка при сжатии";
 function recordNames(dir4) {
   try {
     return readdirSync5(dir4).filter((n) => n.endsWith(".md") && n !== "MEMORY.md").sort();
@@ -1297,6 +1298,13 @@ function clip(text2, max) {
 }
 
 // src/core/notes.ts
+var PARTS2 = [
+  ["request", "## Запрос"],
+  ["learned", "## Узнали"],
+  ["done", "## Сделано"],
+  ["next", "## Дальше"]
+];
+var BORDER = new RegExp(`^(?=(?:${PARTS2.map(([, head]) => head).join("|")}|${COMPACT})$)`, "m");
 function refreshIndex(dir4, change = (i) => i) {
   withLock(`index-${dir4}`, () => {
     const path = join13(dir4, "MEMORY.md");

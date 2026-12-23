@@ -100,4 +100,6 @@ it('итог сессии читается без сводки при сжати
   expect(readIds(['app:sessions/both#compact'], id)).toContain('Длинная сводка');
   expect(readIds(['app:sessions/both#compact'], id)).not.toContain('Готово');
   expect(readIds(['app:sessions/only'], id)).toContain('Длинная сводка');
+  record(app, 'c#-note', {}, 'О языке');
+  expect(readIds(['app:c#-note'], id)).toContain('О языке');
 });

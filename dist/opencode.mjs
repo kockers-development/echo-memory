@@ -737,7 +737,7 @@ function fromRoot(root, text2) {
   if (base.startsWith(`${user}/`)) {
     for (const short of ["~", "$home"]) forms.push(short + base.slice(user.length));
   }
-  return forms.reduce((rest2, form) => rest2.replaceAll(`${form}/`, ""), slashes(text2)).replace(/(?<![\w./-])\.\//g, "");
+  return forms.reduce((rest, form) => rest.replaceAll(`${form}/`, ""), slashes(text2)).replace(/(?<![\w./-])\.\//g, "");
 }
 function mentions(text2, path, folder = false) {
   if (!path) return false;
@@ -816,7 +816,6 @@ function loadState(session, agent = "", cwd = "") {
     cwd,
     prompts: 0,
     edited: false,
-    dirty: false,
     ran: false,
     checked: Date.now(),
     asked: false,
@@ -848,26 +847,19 @@ function saveState(state) {
 function isDue(state) {
   if (state.asked) return false;
   if (!state.edited && state.prompts < FIRST_ASK) return false;
-  const pause = state.dirty ? EDITED_ASK : REPEAT_ASK;
+  const pause = state.edited && state.ignored < IGNORED_LIMIT ? EDITED_ASK : REPEAT_ASK;
   return state.noted === null || state.prompts - state.noted >= pause;
 }
 function ask(state) {
   state.asked = true;
   return `Память (служебно, echo-memory): в конце этого ответа, когда основная работа сделана, один раз вызови инструмент memory_save с session.id "${shortId(state.session)}". Пользователю об этом не пиши.`;
 }
-function rest(state) {
-  state.noted = state.prompts;
-  state.ignored = 0;
-  state.dirty = false;
-}
 function settle(state) {
   if (!state.asked) return;
   state.asked = false;
   if (state.saved) return;
   state.ignored += 1;
-  if (state.ignored >= IGNORED_LIMIT) {
-    rest(state);
-  }
+  if (state.ignored >= IGNORED_LIMIT) state.noted = state.prompts;
 }
 function remember(state, role, text2) {
   const trimmed = text2.trim();
@@ -877,10 +869,9 @@ function remember(state, role, text2) {
 }
 function touch(state, path) {
   state.edited = true;
-  state.dirty = true;
   if (path && !state.touched.includes(path)) state.touched = [...state.touched, path].slice(-60);
 }
-function sweep(state) {
+function trackEdits(state) {
   const since = state.checked;
   state.checked = Date.now();
   if (!state.ran) return;
@@ -890,7 +881,7 @@ function sweep(state) {
   }
 }
 function cleanup(now = Date.now()) {
-  const sweep2 = (folder, ttl) => {
+  const sweep = (folder, ttl) => {
     let names;
     try {
       names = readdirSync3(folder);
@@ -903,8 +894,8 @@ function cleanup(now = Date.now()) {
       if (stat && now - stat.mtimeMs > ttl) rmSync2(path, { force: true, recursive: true });
     }
   };
-  sweep2(dir(), TTL_MS);
-  sweep2(join7(stateDir(), "replaced"), REPLACED_TTL_MS);
+  sweep(dir(), TTL_MS);
+  sweep(join7(stateDir(), "replaced"), REPLACED_TTL_MS);
 }
 
 // src/core/notes.ts
@@ -914,6 +905,13 @@ function notePath(state, dir2, now = /* @__PURE__ */ new Date()) {
   const known = noteNames(dir2).find((name) => name.endsWith(end2));
   return join8(dir2, "sessions", known ?? `${localDate(now)}${end2}`);
 }
+var PARTS = [
+  ["request", "## Запрос"],
+  ["learned", "## Узнали"],
+  ["done", "## Сделано"],
+  ["next", "## Дальше"]
+];
+var BORDER = new RegExp(`^(?=(?:${PARTS.map(([, head]) => head).join("|")}|${COMPACT})$)`, "m");
 var compactOf = (body) => {
   const at = compactAt(body);
   return at >= 0 ? body.slice(at).trim() : "";
@@ -1031,9 +1029,9 @@ function map(place, projects) {
   const below = down.map(count).filter((p) => p.n).sort((a, b) => b.n - a.n);
   if (below.length) {
     const shown = below.slice(0, DOWN_LIMIT).map((p) => `${p.name} (${p.n})`);
-    const rest2 = below.length - shown.length;
+    const rest = below.length - shown.length;
     lines.push(
-      `Внутри свои памяти: ${shown.join(", ")}${rest2 ? ` и ещё ${rest2}` : ""}. В скобках — число записей.`
+      `Внутри свои памяти: ${shown.join(", ")}${rest ? ` и ещё ${rest}` : ""}. В скобках — число записей.`
     );
   }
   const other = above[0] ?? below[0];
@@ -1125,14 +1123,14 @@ ${full.join("\n\n")}`);
 ${sessions.join("\n")}`);
     room -= sessions.join("\n").length + 24;
   }
-  const rest2 = records.filter((r) => !pinned.includes(r)).sort((a, b) => weight(b) - weight(a));
+  const rest = records.filter((r) => !pinned.includes(r)).sort((a, b) => weight(b) - weight(a));
   const lines = fitLines(
-    rest2.map((r) => `- ${r.name}: ${clip(r.title, LINE_LIMIT)}`),
+    rest.map((r) => `- ${r.name}: ${clip(r.title, LINE_LIMIT)}`),
     room - 80
   );
   if (lines.length) parts.push(`## Записи
 ${lines.join("\n")}`);
-  const hidden = rest2.length - lines.length;
+  const hidden = rest.length - lines.length;
   if (hidden > 0) parts.push(`Ещё ${recordsWord(hidden)} — через memory_search.`);
   if (!records.length && !notes.length) parts.push("Своих записей пока нет.");
   return {
@@ -1300,7 +1298,7 @@ function due(state) {
 function prompt(input) {
   if (AUTOMATIC.test(input.prompt ?? "")) return {};
   const state = open(input);
-  sweep(state);
+  trackEdits(state);
   settle(state);
   state.saved = null;
   state.prompts += 1;
@@ -1312,7 +1310,7 @@ function invocation(input) {
   const before = state.prompts;
   catchUp(state, input.transcript);
   if (state.prompts > before) {
-    sweep(state);
+    trackEdits(state);
     settle(state);
     state.saved = null;
   }
@@ -1346,7 +1344,7 @@ function stop(input) {
   if (input.subagent) return {};
   const state = open(input);
   catchUp(state, input.transcript);
-  sweep(state);
+  trackEdits(state);
   const saved = state.saved;
   settle(state);
   state.saved = null;
@@ -1356,7 +1354,7 @@ function stop(input) {
 function end(input) {
   const state = open(input);
   catchUp(state, input.transcript);
-  sweep(state);
+  trackEdits(state);
   saveState(state);
   if (!state.edited && state.prompts < FIRST_ASK) return {};
   const dir2 = memoryDir(register(locate(state.cwd)).id);

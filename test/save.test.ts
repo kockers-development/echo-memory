@@ -290,3 +290,14 @@ it('правка записи соседнего проекта подсказы
   expect(save({ records: [change] }, state)).toContain('есть в: other — передай project');
   expect(save({ records: [change], project: 'other' }, state)).toContain('Обновлена: other:nest');
 });
+
+it('итог прежней версии с повторным заголовком правится без потерь', () => {
+  const app = folder('app');
+  const path = join(memoryOf(app), 'sessions', '2026-12-01_11111111.md');
+  const head = '---\ndescription: Т\nmetadata:\n  capture: agent\n---\n\n';
+  const body = '## Сделано\n\nа\n## Своё\nб\n## Дальше\nцитата\n\n## Дальше\n\nнастоящее\n';
+  put(path, (head + body).replace(/\n/g, '\r\n'));
+  save({ session: { id: '11111111', learned: 'x' } }, loadState('11111111', 'claude', app));
+  const text = readFileSync(path, 'utf8');
+  for (const part of ['а\n### Своё\nб', 'цитата', 'настоящее']) expect(text).toContain(part);
+});

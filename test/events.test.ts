@@ -48,6 +48,17 @@ it('дважды проигнорировали — не пристаёт каж
   expect(asked).toEqual([true, false, false, false, false]);
 });
 
+it('просьбы пропускают и после правок — пауза длинная', () => {
+  const app = folder('app');
+  const asked: number[] = [];
+  handle('edit', input(app, { file: join(app, 'a.ts'), subagent: true }));
+  for (let n = 1; n <= 30; n += 1) {
+    if (handle('prompt', input(app, { prompt: `${n}` })).context) asked.push(n);
+    handle('stop', input(app));
+  }
+  expect(asked).toEqual([1, 2, 2 + REPEAT_ASK]);
+});
+
 it('строка статуса называет, что записано', () => {
   const app = folder('app');
   record(app, 'old');
@@ -59,7 +70,10 @@ it('строка статуса называет, что записано', () =
   save(
     {
       session: { id: shortId(id), title: 'Итог', next: 'Релиз' },
-      records: [{ name: 'old', title: 'Новый заголовок' }],
+      records: [
+        { name: 'old', title: 'Новый заголовок' },
+        { name: 'a', pinned: false },
+      ],
     },
     loadState(id, 'claude', app),
   );
@@ -272,12 +286,12 @@ it('правки через терминал видны по git: и откры�
   save({ session: { id: shortId(id), title: 'Итог' } }, loadState(id, 'claude', app));
   handle('stop', input(app));
   expect(loadState(id).touched.map((f) => basename(f))).toEqual(['deep.ts']);
-  expect(loadState(id).dirty).toBe(false);
+  expect(loadState(id).edited).toBe(false);
   handle('read', input(app, { command: 'коммит' }));
   git(app, 'add', 'new');
   git(app, 'commit', '-qm', 'x');
   handle('stop', input(app));
-  expect(loadState(id)).toMatchObject({ dirty: true, ran: false });
+  expect(loadState(id)).toMatchObject({ edited: true, ran: false });
 });
 
 it('имя вложенного проекта обычным словом — не обращение к нему', () => {

@@ -16,8 +16,8 @@ import {
   saveState,
   settle,
   shortId,
-  sweep,
   touch,
+  trackEdits,
 } from './state.ts';
 import { catchUp } from './transcript.ts';
 
@@ -69,7 +69,7 @@ function due(state: State): HookOutput {
 function prompt(input: HookInput): HookOutput {
   if (AUTOMATIC.test(input.prompt ?? '')) return {};
   const state = open(input);
-  sweep(state);
+  trackEdits(state);
   settle(state);
   state.saved = null;
   state.prompts += 1;
@@ -82,7 +82,7 @@ function invocation(input: HookInput): HookOutput {
   const before = state.prompts;
   catchUp(state, input.transcript);
   if (state.prompts > before) {
-    sweep(state);
+    trackEdits(state);
     settle(state);
     state.saved = null;
   }
@@ -119,7 +119,7 @@ function stop(input: HookInput): HookOutput {
   if (input.subagent) return {};
   const state = open(input);
   catchUp(state, input.transcript);
-  sweep(state);
+  trackEdits(state);
   const saved = state.saved;
   settle(state);
   state.saved = null;
@@ -130,7 +130,7 @@ function stop(input: HookInput): HookOutput {
 function end(input: HookInput): HookOutput {
   const state = open(input);
   catchUp(state, input.transcript);
-  sweep(state);
+  trackEdits(state);
   saveState(state);
   if (!state.edited && state.prompts < FIRST_ASK) return {};
   const dir = memoryDir(register(locate(state.cwd)).id);

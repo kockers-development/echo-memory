@@ -21,32 +21,24 @@ export function notePath(state: State, dir: string, now = new Date()): string {
   return join(dir, 'sessions', known ?? `${localDate(now)}${end}`);
 }
 
-const PARTS = {
-  request: '## Запрос',
-  learned: '## Узнали',
-  done: '## Сделано',
-  next: '## Дальше',
-};
+const PARTS = [
+  ['request', '## Запрос'],
+  ['learned', '## Узнали'],
+  ['done', '## Сделано'],
+  ['next', '## Дальше'],
+] as const;
+const BORDER = new RegExp(`^(?=(?:${PARTS.map(([, head]) => head).join('|')}|${COMPACT})$)`, 'm');
 
-export type Summary = { title?: string } & { [key in keyof typeof PARTS]?: string };
+export type Summary = { [key in 'title' | (typeof PARTS)[number][0]]?: string };
 
 function savedSummary(path: string): Summary {
   const { fields, body } = parse(readText(path) ?? '');
   if (field(fields, 'capture') !== 'agent') return {};
   const out: Summary = { title: String(field(fields, 'description') ?? '') };
-  const heads = Object.entries(PARTS) as [keyof typeof PARTS, string][];
-  const lines = body.split('\n');
-  const starts = lines.flatMap((line, at) =>
-    line === COMPACT || heads.some(([, head]) => head === line) ? [at] : [],
-  );
-  for (const [key, head] of heads) {
-    const at = starts.find((n) => lines[n] === head);
-    if (at === undefined) continue;
-    const end = starts.find((n) => n > at) ?? lines.length;
-    out[key] = lines
-      .slice(at + 1, end)
-      .join('\n')
-      .trim();
+  const parts = body.split(BORDER);
+  for (const [key, head] of PARTS) {
+    const own = parts.filter((part) => part.startsWith(`${head}\n`));
+    out[key] = own.map((part) => part.slice(head.length)).join('\n');
   }
   return out;
 }
@@ -54,19 +46,10 @@ function savedSummary(path: string): Summary {
 export function writeSummary(state: State, dir: string, input: Summary, now: Date): string {
   const old = savedSummary(notePath(state, dir, now));
   const get = (key: keyof Summary) =>
-    (input[key]?.trim() || old[key] || '').replace(/^## /gm, '### ');
+    (input[key]?.trim() || old[key]?.trim() || '').replace(/^## /gm, '### ');
   if (!get('title')) throw new Error('итога этой сессии ещё нет: нужны title, done и next');
-  const heads = Object.entries(PARTS) as [keyof typeof PARTS, string][];
-  return writeNote(
-    state,
-    dir,
-    {
-      title: get('title'),
-      capture: 'agent',
-      sections: heads.map(([key, head]) => [head, get(key)]),
-    },
-    now,
-  );
+  const sections = PARTS.map(([key, head]): [string, string] => [head, get(key)]);
+  return writeNote(state, dir, { title: get('title'), capture: 'agent', sections }, now);
 }
 
 export const compactOf = (body: string) => {

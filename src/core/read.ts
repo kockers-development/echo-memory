@@ -14,28 +14,23 @@ interface Found {
   text: string;
 }
 
-const COMPACT_ID = '#compact';
-
 function withoutCompact(id: string, text: string): string {
-  const { body } = parse(text);
-  const compact = compactOf(body);
-  if (!compact || compact === body.trim()) return text;
-  const size = Math.ceil(compact.length / 1000);
-  return `${text.slice(0, compactAt(text)).trim()}\n\nЕщё есть сводка при сжатии, около ${size} тыс. знаков: memory_read(ids: ["${id}${COMPACT_ID}"])`;
+  const at = compactAt(text);
+  if (at < 0 || compactAt(parse(text).body.trim()) === 0) return text;
+  const size = Math.ceil((text.length - at) / 1000);
+  return `${text.slice(0, at).trim()}\n\nЕщё есть сводка при сжатии, около ${size} тыс. знаков: memory_read(ids: ["${id}#compact"])`;
 }
 
 function open(project: string, given: string, id: string): Found | null {
+  const ref = given.replace(/#compact$/, '');
   const dir = memoryDir(project);
-  const only = given.endsWith(COMPACT_ID);
-  const ref = only ? given.slice(0, -COMPACT_ID.length) : given;
   const path = join(dir, `${ref}.md`);
-  const source = inside(dir, path) ? readText(path)?.replace(/\r\n/g, '\n') : null;
-  if (typeof source !== 'string') return null;
-  if (only) {
-    const text = compactOf(parse(source).body);
-    return text ? { id, path, text } : null;
-  }
-  return { id, path, text: ref.startsWith('sessions/') ? withoutCompact(id, source) : source };
+  const text = inside(dir, path) ? readText(path)?.replace(/\r\n/g, '\n') : null;
+  if (typeof text !== 'string') return null;
+  if (ref === given)
+    return { id, path, text: ref.startsWith('sessions/') ? withoutCompact(id, text) : text };
+  const compact = compactOf(text);
+  return compact ? { id, path, text: compact } : null;
 }
 
 export function readIds(ids: string[], own: string | null): string {
